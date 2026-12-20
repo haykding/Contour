@@ -43,11 +43,10 @@ Your current tuning starts in **A**. Select **B** to start with a copy, then adj
 
 With **Live EQ** on, press **Matched bypass** or **⌘⇧B** to hear unfiltered audio. Press again to return. The graph continues to show your tuning. Switching sides or choosing a preset also returns to filtered audio. Bypass is temporary and starts off at launch. Turning Live EQ off removes the tap and returns to normal system playback without attenuation.
 
-Matched bypass continuously measures the original stereo audio and the active EQ output including preamp, even while listening to the original. It compares K-weighted short-term loudness over a rolling three seconds, using [ITU-R BS.1770](https://www.itu.int/rec/R-REC-BS.1770/en) and the [EBU short-term window](https://tech.ebu.ch/files/live/sites/tech/files/shared/tech/tech3341.pdf). Only energy totals are stored. The match updates every 100 ms and ramps between values. A and B keep their separate preamps.
+Choose **Audio → Bypass matching** or **Bypass matching** in the menu bar utility. Contour remembers this choice across launches. Both modes crossfade over 512 frames and attenuate the dry signal only. If matching would require a boost, the gain stops at 0 dB. A and B keep their separate preamps.
 
-- **Measuring** appears during warm-up after starting or editing EQ. A pink-noise estimate supplies the initial gain, then live measurements take over from 400 ms.
-- **LUFS match** shows the applied dry gain in dB once the full three-second window is available. The gain never exceeds 0 dB, so a louder EQ may not be fully matched.
-- **Hold** keeps the current gain through silence or very quiet input. Matching follows the music, so abrupt changes can briefly differ in level. Switching between dry and filtered audio crossfades over 512 frames.
+- **Fixed · IEC 60268-1** (default) estimates a constant offset using the [simulated programme spectrum, Table 2](https://meganorm.ru/Data2/1/4293759/4293759039.pdf#page=11). No noise is played. Contour interpolates relative third-octave levels in dB on a logarithmic grid from 20 Hz to about 20 kHz, limited by the device rate. It applies BS.1770 K-weighting to the reference and compares the summed stereo power before and after the filters, tone and preamp. **IEC fixed** displays the resulting bypass gain. It stays constant as the music changes. Editing a tuning while bypassed ramps to the new offset over 100 ms. This reference estimate cannot guarantee equal perceived loudness for every recording or headphone.
+- **Adaptive · Short-term LUFS** starts from the IEC estimate and follows the actual audio, including during bypass. It compares K-weighted stereo loudness using [ITU-R BS.1770](https://www.itu.int/rec/R-REC-BS.1770/en) and a rolling [EBU short-term window](https://tech.ebu.ch/files/live/sites/tech/files/shared/tech/tech3341.pdf). **Measuring** starts applying live estimates after 400 ms. **LUFS match** appears after three seconds. Compensation updates every 100 ms, which can change bypass dynamics. **Hold** freezes the gain during very quiet passages.
 
 ## Listening
 
@@ -76,7 +75,7 @@ Open **Protection** in the bottom bar. These settings apply to every preset and 
 - **Session peak** shows the highest estimated true peak of the final digital output since enabling Live EQ. It resets at the next start. This estimate can differ from other meters or DAC reconstruction. It does not measure headphone loudness.
 - **Reduction** shows the strongest attenuation in the most recent meter interval. **Clipped frames** counts stereo frames exceeding full scale immediately before the final output clamp. The count resets for each Live EQ session. If you see frequent reduction, increase headroom or lower the manual preamp.
 
-The frequency graph shows static filters before preamp. The LUFS comparison analyzes the signal upstream of output protection. Text preset exports include the effective preamp, while limiter settings stay in Contour.
+The frequency graph shows static filters before preamp. Both bypass estimates precede output protection. An active limiter can still change output dynamics. Text preset exports include the effective preamp, while limiter settings stay in Contour.
 
 ## Headphone presets
 
@@ -84,7 +83,7 @@ Click the headphones icon above the graph, choose **Audio → Headphone presets�
 
 The bundled [AutoEq results snapshot](https://github.com/jaakkopasanen/AutoEq/tree/7ae0f56d53074872b028649617a22bbb4232feb7/results) contains 8,850 presets for 6,033 distinct model names and variants from 23 sources. This is an offline snapshot and coverage varies by manufacturer. The waveform icon marks 6,814 entries with raw measurement data. Select **Auto Flat available** to restrict the list to these entries. The remaining 2,036 presets offer published EQ settings and manual tone adjustment. Measured response, prediction and Auto Flat require the original curve for that specific entry.
 
-Existing HD 660S2 profiles retain their original measurement. Auto Flat uses the selected raw measurement and the chosen target. Harman 2018, Neutral and Warm are based on the existing over-ear reference, including when an in-ear preset is selected. The published AutoEq filters are available without refitting.
+Existing HD 660S2 profiles retain their original measurement. Auto Flat uses the selected raw measurement and the chosen target. In the original Auto Flat workflow, Harman 2018, Neutral and Warm are based on the existing over-ear reference, including when an in-ear preset is selected. The published AutoEq filters are available without refitting.
 
 The source commit and license are included in [AutoEq-LICENSE.txt](../Assets/AutoEq-LICENSE.txt). To regenerate the catalog from that checkout, run `python3 Tools/build_catalog.py /path/to/AutoEq` before building Contour. The generator validates the common 695-point frequency grid and stores response levels at 0.01 dB precision.
 
@@ -135,6 +134,33 @@ Open **Limits** to set **Max boost** and **Max cut** independently. Both accept 
 The dashed lavender line shows the applied full-strength target. The yellow prediction includes the correction and tone before preamp. With split channels, yellow shows left and pink shows right. RMS is deviation from that target across the available measured points and both channels. Lower strength, a tighter ceiling or personal tone can intentionally increase this number.
 
 The fitter uses up to 20 filters at the current output rate. Unedited generated bands can be refitted when the rate changes. The graph predicts the response of the measured model, not an individual listener’s headphones.
+
+### Calibrate · Auto Flat 2.0
+
+Select a headphone with a measurement using **⇧⌘H**, then choose **Calibrate** above the graph. The sheet previews changes without changing playback. Start with **Fixture reference** for the selected source, or choose **Neutral** or **Warm** to apply Contour’s tone adjustments to that reference. **Flat** and **Custom** are absolute targets. Existing saved fits keep their original target and fitting behavior until you explicitly apply a new calibration.
+
+- **Sources** overlays measurements for the exact model name. The primary measurement stays white. Select a different primary in the headphone browser. Overlay checkboxes only affect visibility. The dashed mint line shows the target and yellow shows the predicted response of the primary measurement with the proposed filters. Hover for frequency, measured level, target, predicted level and effective correction strength.
+- **Correction** sets the frequency range, global and regional strengths, filter budget (2–20), smoothing and limits. Adaptive smoothing starts at 1/12 octave, widens to one octave near 20 kHz and widens earlier when sources disagree. Turn it off to choose another smoothing policy.
+- **Protect narrow dips** compares local depressions with a half-octave average. It tapers excess requested boost as dip depth increases from 2 to 4 dB, leaving up to 0.5 dB above the broad correction request for deep dips. White ticks mark affected frequencies. Filter overlap can still change the final level at those points. Use **Limits** for hard bounds on the combined correction.
+- **Weight by reliability** multiplies the chosen strength by a frequency-dependent heuristic and reduces it further where different sources with the same form and reference shape disagree. Measurements are aligned over 300–1,000 Hz for comparison. A single-source fit uses only the frequency heuristic. This is an estimate, not a calibrated probability.
+- **Smart stop** skips further peaking filters if the next candidate reduces in-range RMS error against the requested correction by less than 0.02 dB, before final refinement and gain limits. Disable it to let the original fitter work up to the budget. The budget is a maximum.
+- **Target designer** creates an editable approximation of the current reference. Drag a handle, double-click the graph to add a point, or enter exact Hz and dB values. Select **Remove** to delete the selected point. Use **Undo** or **Redo** for point edits. Custom targets support 2–32 points with straight segments on the log-frequency axis. Original five-point custom curves open with their existing anchors.
+- **Deviation** compares unweighted RMS error before and after fitting over identical measured frequencies within the selected range and the usable sample rate. The report uses the raw primary measurement even if the fit uses smoothing or consensus. Personal tone is shown separately. Current editor L/R values reflect the existing filters against the proposed target. All figures are digital predictions before preamp.
+
+Choose **Apply fit** to replace the numbered filters and enable automatic preamp. Personal tone stays separate. **Restore previous** returns to the prior tuning. Use **Save as** to store the calibration with a named preset. In the main editor, **2.0** reopens correction settings and the custom target pencil opens the designer. The original **Auto Flat** workflow remains available for uncalibrated profiles.
+
+| Compare sources | Design a target |
+| --- | --- |
+| ![Overlays for the four HD 660S2 measurements](images/calibration-sources.png) | ![Editing a five-point custom target](images/calibration-design.png) |
+| ![Adaptive correction and effective strength](images/calibration-fit.png) | ![Regional RMS error with and without correction](images/calibration-report.png) |
+
+#### When consensus is available
+
+A candidate must have the same model, form, specific rig label and reference family, a different source and a different stored curve. Generic 711 and unknown rigs are excluded. Each pair must agree within 2 dB RMS from 40 Hz to 5 kHz after alignment. Verify the hardware revision and pads or tips before checking **Use in consensus**. Each selected source must pass against all others. The fitter takes the pointwise median after alignment and restores the primary level. Two sources give their mean. A blue dashed line displays the resulting baseline.
+
+These checks cannot establish independent provenance or identical measurement conditions. They screen for candidates. For example, all four HD 660S2 entries can be overlaid but none shares a specific rig with another. The Rtings HMS II.3 entry uses a different reference from oratory1990. Avoid interpreting raw differences between rigs as unit-to-unit variation.
+
+Reference IDs T1–T9 group AutoEq result target shapes after alignment at the grid point nearest 1 kHz. They include rig-specific compensation where supplied by AutoEq. The metadata comes from the pinned [AutoEq snapshot](https://github.com/jaakkopasanen/AutoEq/tree/7ae0f56d53074872b028649617a22bbb4232feb7). To regenerate it after rebuilding the catalog, run `python3 Tools/audit_measurements.py /path/to/AutoEq` and copy the generated `.build/audit-results/Calibration.json` into `Assets`.
 
 ### Advanced Auto Flat
 

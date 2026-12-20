@@ -11,6 +11,100 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
     }
 }
 
+@MainActor private func calibrationQA() {
+    let db=CalibrationCatalog.shared
+    checkQA(db.entries.count==6814 && db.targets.count==9)
+    for e in Headphones.entries {
+        checkQA((e.offset != nil) == (db.target(e.id)?.count==695))
+    }
+    var candidates=0,validated=0
+    for group in CalibrationCatalog.groups.values where group.count>1 {
+        for a in group {
+            let ma=db.entries[a.id]!
+            for b in group where a.id<b.id {
+                let mb=db.entries[b.id]!
+                guard ma.specific,ma.rig==mb.rig,ma.form==mb.form,ma.family==mb.family,a.source != b.source else {continue}
+                candidates+=1
+                let list=SourceCurve.load(a.id)
+                if SourceCurve.validated(list,[b.id]).count==2 {
+                    validated+=1
+                    if validated==1 {
+                        let options=Correction(target:.harman,calibration:Calibration(consensus:[b.id]))
+                        let plan=FitPlan.make(options,list)
+                        checkQA(plan.baseline != list[0].raw && plan.baseline.allSatisfy{$0.isFinite})
+                    }
+                }
+            }
+        }
+    }
+    checkQA(candidates==38 && validated>0)
+    print("Consensus pairs passing 2 dB gate",validated,"of",candidates)
+    let hd=SourceCurve.load(nil)
+    checkQA(hd.count==4 && hd[0].entry.source=="oratory1990")
+    checkQA(SourceCurve.validated(hd,hd.map{$0.id}).count==1)
+    let rt=hd.first{$0.entry.source=="Rtings"}!
+    var config=Correction(target:.harman,cutLimit:10,calibration:Calibration())
+    let original=Correction(target:.harman).values(rt.id)
+    checkQA(original==HDMeasurement.harman && config.values(rt.id)==rt.reference)
+    checkQA(zip(original,rt.reference).contains{abs($0-$1)>2.8})
+    var samples=hd[0].raw.map{_ in 0.0}
+    samples[446] = -12
+    let dip=SourceCurve(entry:hd[0].entry,info:hd[0].info,raw:samples,reference:hd[0].reference)
+    var experiment=Correction(target:.flat,calibration:Calibration(adaptive:false,reliability:false))
+    let guarded=FitPlan.make(experiment,[dip])
+    checkQA(guarded.protected[446] && abs(guarded.desired[446])<1.1)
+    experiment.calibration!.protect=false
+    checkQA(FitPlan.make(experiment,[dip]).desired[446] == -6)
+    experiment.calibration!.adaptive=true
+    checkQA(abs(FitPlan.make(experiment,[dip]).desired[446])<3)
+    let fit=CalibrationPreview(config:config,sources:hd,id:nil,rate:44100,tone:Tone(bass:2))
+    let stats=fit.stats.first!
+    checkQA(stats.before>stats.after && stats.count==695 && stats.after != fit.withTone)
+    checkQA(fit.plan.scale[390]>fit.plan.scale[600])
+    checkQA(fit.profile.bands==Profile.fitted(44100,config).bands)
+    print("HD 660S2 fixture reference",fit.profile.bands.count,"bands RMS",stats.before,stats.after)
+    let editorModel=Model()
+    editorModel.rate=44100;editorModel.choose(.hd)
+    for page in CalPage.allCases {
+        var copy=config
+        if page == .design {copy.target = .custom;copy.custom=[4,2,0,3,-5]}
+        let preview=CalibrationPreview(config:copy,sources:hd,id:nil,rate:44100,tone:Tone())
+        editorModel.choose(preview.profile)
+        let view=NSHostingView(rootView:CalibrationEditor(model:editorModel,start:page,initial:preview))
+        let window=NSWindow(contentRect:CGRect(origin:.zero,size:view.fittingSize),styleMask:[.borderless],backing:.buffered,defer:false)
+        window.contentView=view
+        view.layoutSubtreeIfNeeded()
+        let image=view.bitmapImageRepForCachingDisplay(in:view.bounds)!
+        view.cacheDisplay(in:view.bounds,to:image)
+        try! image.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/qa-calibration-\(page).png"))
+    }
+    editorModel.choose(.hd)
+    editorModel.draft=config
+    editorModel.applyCorrection(newSession:true,preview:fit.profile)
+    checkQA(editorModel.targetValues==hd[0].reference)
+    var rtFit=Profile.fitted(44100,config,headphoneID:rt.id)
+    editorModel.choose(rtFit)
+    checkQA(editorModel.targetValues==rt.reference)
+    rtFit.tone=Tone(mid:2)
+    editorModel.choose(rtFit)
+    editorModel.rate=32000
+    let adapted=editorModel.adapted(rtFit)
+    checkQA(adapted.tone==rtFit.tone && adapted.fitRate==32000)
+    config.calibration?.budget=5
+    let small=Profile.fitted(32000,config)
+    checkQA(!small.bands.isEmpty && small.bands.count<=5)
+    var anchors=[Anchor(hz:20,db:-1),Anchor(hz:2000,db:5)]
+    checkQA(abs(Anchor.curve(anchors,200)-2)<0.0001)
+    checkQA(Anchor.insert(Anchor(hz:200,db:3),into:&anchors)==1)
+    checkQA(Anchor.insert(Anchor(hz:200,db:4),into:&anchors)==nil)
+    config.target = .custom
+    config.calibration!.points=anchors
+    let encoded=try! JSONEncoder().encode(config)
+    checkQA((try! JSONDecoder().decode(Correction.self,from:encoded))==config)
+    checkQA(config.values().last==5)
+    print("PASS: calibration metadata, consensus, adaptive smoothing, dip protection, statistics, smart budget and target design.")
+}
+
 @MainActor func runQA() {
     defer { settings.removePersistentDomain(forName:qaDomain) }
     let format=EQNumberFormat()
@@ -196,9 +290,16 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
     checkQA(m.bypassed && m.dryGain<0 && m.profile==alternative)
     snapshot("bypass",845,695)
     m.live=true
+    checkQA(!m.adaptiveMatch)
+    m.peakMeter.showMatch(MatchReading(dryLUFS:0,wetLUFS:0,gainDB:m.dryGain,mode:4))
+    checkQA(m.peakMeter.matchText.contains("IEC fixed"))
+    snapshot("iec",845,695)
+    m.adaptiveMatch=true
+    checkQA(load("adaptiveMatch",false) && m.bypassed && m.profile==alternative)
     m.peakMeter.showMatch(MatchReading(dryLUFS:-18,wetLUFS:-24,gainDB:-6,mode:2))
     checkQA(m.peakMeter.matchText.contains("LUFS match"))
     snapshot("lufs",845,695)
+    m.adaptiveMatch=false
     m.live=false
     m.switchSlot()
     checkQA(!m.bypassed && !m.usingB && m.profile==initial && !m.pending && m.previous==originalPrevious)
@@ -213,10 +314,12 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
     m.copyToOther()
     checkQA(m.other?.profile==initial)
     m.update()
-    checkQA(abs(matchedDryGain([(0,0)],preamp:-6)+6)<1e-10)
-    checkQA(abs(matchedDryGain([(6,6)],preamp:-8)+2)<1e-10)
-    checkQA(matchedDryGain([(6,6)],preamp:1)==0)
-    checkQA(abs(matchedDryGain([(0,-100)],preamp:0)+3.01029995664)<1e-8)
+    checkQA(abs(matchedDryGain([(0,0)],preamp:-6,weights:[1])+6)<1e-10)
+    checkQA(abs(matchedDryGain([(6,6)],preamp:-8,weights:[1])+2)<1e-10)
+    checkQA(matchedDryGain([(6,6)],preamp:1,weights:[1])==0)
+    checkQA(abs(matchedDryGain([(0,-100)],preamp:0,weights:[1])+3.01029995664)<1e-8)
+    let weighted=matchedDryGain([(10,10),(0,0)],preamp:-12,weights:[1,9])
+    checkQA(abs(weighted-(-12+10*log10(1.9)))<1e-9)
     print("PASS: A/B, drafts, previous presets, persistence, bypass and stereo power matching.")
     let oldConfig=Data(#"{"strength":100,"target":"Flat","limit":6,"custom":[0,0,0,0,0]}"#.utf8)
     checkQA((try? JSONDecoder().decode(Correction.self,from:oldConfig))==Correction())
@@ -627,6 +730,7 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
     m.rate=48000
     checkQA(m.adapted(fit).headphoneID==sony.id && m.adapted(fit).fitRate==48000)
     print("PASS: 8850 AutoEq profiles, 660 brands, 6814 measurements, search, EQ-only, A/B, rate and device recall.")
+    calibrationQA()
     print("PASS: isolated defaults, presets, rate changes, tone, prediction, channels, notches, headroom, band limit, stalled audio, eqMac guard and UI renders.")
 }
 #endif

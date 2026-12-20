@@ -31,7 +31,7 @@ int main(int argc,char **argv){
         AudioBufferList in{1,{{2,sizeof src,src}}},out{1,{{2,sizeof dst,dst}}};
         match.prepare(rate);
         limiter.prepare(rate,-0.5,tp);
-        configureEQ(filters,count,stress ? 12 : -16,-12);
+        configureEQ(filters,count,stress ? 12 : -16,-12,0);
         for(int active:{0,1}){
             enableSpectrum(active);
             int stride=std::lround(rate/(24.*frames));

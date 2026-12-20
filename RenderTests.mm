@@ -88,6 +88,27 @@ int main(){
 
     checkLimiter();
     checkTruePeak();
+    // Table 2 anchors and a midpoint in log frequency.
+    assert(fabs(programmeDB(1000*pow(10.,-1.7))+13.4)<1e-9);
+    assert(fabs(programmeDB(1000)+.1)<1e-9);
+    assert(fabs(programmeDB(1000*pow(10.,.05))+.2)<1e-9);
+    assert(fabs(programmeDB(10000)+11.9)<1e-9);
+    assert(fabs(programmeDB(1000*pow(10.,1.3))+21.6)<1e-9);
+    // Compare the frequency-domain weights with settled K-filtered tones.
+    for(int rate:{32000,44100,48000,96000,192000}){
+        for(double hz:{100.,1000.,10000.}){
+            double weight=0,total=0;
+            iecReferenceWeights(&hz,1,rate,&weight);
+            LoudnessMatch ref;
+            ref.prepare(rate);
+            for(int i=0;i<rate;i++){
+                double e=ref.energy(sin(2*M_PI*hz*i/rate),0);
+                if(i>=rate/2)total+=e;
+            }
+            double level=hz==100 ? -.9:hz==1000 ? -.1:-11.9;
+            assert(fabs(weight-4*total/rate*pow(10.,level/10))<1e-7);
+        }
+    }
     // Reference S readings from FFmpeg ebur128 at t=4.0, stereo.
     for(int rate:{32000,44100,48000,96000,192000}){
         match.prepare(rate);
@@ -107,7 +128,7 @@ int main(){
     for(int i=0;i<960;i++)src[i*2]=src[i*2+1]=0.2*sin(2*M_PI*i/48);
     AudioBufferList input{1,{{2,sizeof src,src}}},output{1,{{2,sizeof dst,dst}}};
     auto run=[&]{ render(0,nullptr,&input,nullptr,&output,nullptr,nullptr); };
-    configureEQ(nullptr,0,0,0);run();run();
+    configureEQ(nullptr,0,0,0,0);run();run();
     for(int i=0;i<1920;i++)assert(src[i]==dst[i]);
     // Use a bin-centered stereo signal. Opposite phase must not cancel.
     float spectrumBins[320];
@@ -135,7 +156,7 @@ int main(){
     for(int i=0;i<960;i++)src[i*2]=src[i*2+1]=0.2*sin(2*M_PI*i/48);
     blocks=0;run();run();
     Filter band=design(0,1000,6,1,48000,1);
-    configureEQ(&band,1,-6,0);run();run();
+    configureEQ(&band,1,-6,0,0);run();run();
     for(int i=0;i<1920;i+=2){
         assert(fabs(dst[i]-src[i])<1e-5);
         assert(fabs(dst[i+1]-src[i+1]*pow(10.,-6./20))<1e-5);
@@ -148,7 +169,7 @@ int main(){
     // Compare the actual time-domain output of all 35 slots against their product.
     Filter chain[35];
     for(int i=0;i<35;i++) chain[i]=design(0,1000,0.2,1,48000,0);
-    configureEQ(chain,35,-7,-6);run();run();run();
+    configureEQ(chain,35,-7,-6,0);run();run();run();
     assert(current.n==35);
     for(int i=0;i<1920;i+=2)assert(fabs(dst[i]-src[i])<0.0001);
     // Switch a stereo EQ to an attenuated dry signal and back without
@@ -160,11 +181,11 @@ int main(){
         assert(fabs(dst[i]-src[i]*(1+mix*(pow(10.,-6./20)-1)))<1e-4);
     }
     setMatchedBypass(0);
-    configureEQ(chain,20,-4,0);run();run();
+    configureEQ(chain,20,-4,0,0);run();run();
     assert(current.n==20 && fade==0);
     for(int i=0;i<1920;i++)assert(fabs(dst[i]-src[i])<1e-4);
     // Bypass must track the *inaudible* wet path and its stereo power.
-    configureEQ(&band,1,-6,-10);setMatchedBypass(1);
+    configureEQ(&band,1,-6,-10,0);setMatchedBypass(1);
     for(int i=0;i<165;i++)run();
     double expected=sqrt((1+pow(10.,-.6))/2);
     if(matchReading().mode!=2 || fabs(match.gain-expected)>.0001)return 3;
@@ -176,20 +197,36 @@ int main(){
     for(int i=0;i<960;i++)src[i*2]=src[i*2+1]=.15*sin(2*M_PI*i/480);
     for(int i=0;i<170;i++)run();
     if(fabs(match.gain-sqrt((1+pow(10.,response(band,100,48000)/10))/2)*pow(10.,-.3))>.0001)return 6;
-    configureEQ(nullptr,0,6,0);run();
+    configureEQ(nullptr,0,6,0,0);run();
     if(match.count!=0)return 7;
     for(int i=0;i<165;i++)run();
     if(match.gain!=1)return 8;
     setMatchedBypass(0);run();
     printf("PASS: live match, bypass tracking, silence, tone changes, reset and unity ceiling.\n");
+    // IEC mode ignores program changes, including silence, for longer than
+    // the adaptive window. An edit while dry must ramp to the new offset.
+    configureEQ(&band,1,-6,-4.25,1);setMatchedBypass(1);
+    for(int block=0;block<600;block++){
+        double hz=block<200 ? 100: block<400 ? 0:8000;
+        for(int i=0;i<960;i++)src[i*2]=src[i*2+1]=.15*sin(2*M_PI*i*hz/48000);
+        run();
+        assert(match.count==0 && matchReading().mode==4 && fabs(matchReading().gainDB+4.25)<1e-9);
+        if(block)for(int i=0;i<1920;i++)assert(fabs(dst[i]-src[i]*pow(10.,-4.25/20))<1e-6);
+    }
+    configureEQ(&band,1,-10,-8.25,1);run();
+    assert(match.gain<pow(10.,-4.25/20) && match.gain>pow(10.,-8.25/20));
+    for(int i=0;i<5;i++)run();
+    assert(fabs(matchReading().gainDB+8.25)<1e-9);
+    setMatchedBypass(0);run();
+    puts("PASS: IEC programme spectrum, K weighting, fixed bypass, edit ramp.");
     // Run across smaller blocks, including a new configuration during a fade.
     input.mBuffers[0].mDataByteSize=output.mBuffers[0].mDataByteSize=64*8;
-    configureEQ(nullptr,0,-12,0);run();
+    configureEQ(nullptr,0,-12,0,0);run();
     assert(fade==448);
-    configureEQ(nullptr,0,-3,0);
+    configureEQ(nullptr,0,-3,0,0);
     for(int i=0;i<16;i++)run();
     assert(fade==0 && current.n==0 && fabs(current.gain-pow(10.,-3./20))<1e-10);
-    configureEQ(nullptr,0,12,0);
+    configureEQ(nullptr,0,12,0,0);
     std::fill_n(src,1920,0.9f);
     for(int i=0;i<9;i++)run();
     assert(meter()>1 && dst[0]==1 && clippedFrames()>0);

@@ -33,6 +33,34 @@ double response(Filter f,double hz,double rate){
     };
     return 10*log10(std::max(1e-14,power(f.b0,f.b1,f.b2)/power(1,f.a1,f.a2)));
 }
+// IEC 60268-1, Table 2. Relative third-octave programme powers in dB,
+// centered at 1000 * 10^(n/10) Hz, n = -17 ... 13. Interpolate dB on
+// Contour's log-spaced grid. No 1/f factor is needed per log interval.
+static double programmeDB(double hz){
+    static constexpr double levels[]={
+        -13.4,-10.2,-7.4,-5.2,-3.5,-2.3,-1.4,-.9,-.5,-.2,-.1,
+        0,0,0,0,0,0,-.1,-.3,-.6,-1,-1.6,-2.5,-3.7,-5.1,-7,
+        -9.4,-11.9,-14.8,-18.2,-21.6
+    };
+    double pos=std::clamp(17+10*std::log10(hz/1000),0.,30.);
+    int i=std::min(int(pos),29);
+    return levels[i]+(levels[i+1]-levels[i])*(pos-i);
+}
+// Control thread only. Reuse the same sample-rate-specific K filters as
+// adaptive mode. Compute relative power, so absolute calibration cancels.
+void iecReferenceWeights(const double *frequencies,int count,double rate,double *weights){
+    LoudnessMatch k;
+    k.prepare(rate);
+    auto filter=[](const LoudnessMatch::Section &s){
+        return Filter{s.b0,s.b1,s.b2,s.a1,s.a2,0};
+    };
+    for(int i=0;i<count;i++){
+        double hz=frequencies[i];
+        double db=programmeDB(hz)+response(filter(k.shelf),hz,rate)+response(filter(k.highpass),hz,rate);
+        weights[i]=pow(10.,db/10.);
+    }
+}
+
 constexpr int filterCapacity=35; // 32 editable bands plus bass, mid and treble
 struct Bank{
     Filter f[filterCapacity]; int n; double gain;
@@ -55,7 +83,7 @@ struct Bank{
 };
 // The main thread publishes whole tunings. The render thread owns the
 // running filter states and publishes complete loudness snapshots back.
-struct Tuning { Bank bank; double seed; };
+struct Tuning { Bank bank; double seed; bool fixedIEC; };
 static Latest<Tuning> tunings;
 static Latest<MatchReading> readings;
 static Bank current{},nextBank{};
@@ -82,8 +110,9 @@ static std::atomic<int> status{0};
 static std::atomic<float> peak{0};
 static std::atomic<unsigned> blocks{0};
 unsigned renderedBlocks(){return blocks.load();}
-void configureEQ(const Filter *filters,int count,double db,double initialDryDB){
+void configureEQ(const Filter *filters,int count,double db,double initialDryDB,int fixedIEC){
     Tuning update{};
+    update.fixedIEC=fixedIEC!=0;
     update.seed=pow(10.,std::min(initialDryDB,0.)/20);
     auto &pending=update.bank;
     pending.n=std::clamp(count,0,filterCapacity);
@@ -107,9 +136,9 @@ static OSStatus render(AudioObjectID,const AudioTimeStamp*,const AudioBufferList
     if(!fade && tunings.take()){
         nextBank=tunings.value().bank;
         fade=512;
-        match.reset(tunings.value().seed,dryMix==0);
+        match.reset(tunings.value().seed,dryMix==0,tunings.value().fixedIEC);
     }
-    readings.publish(match.reading);
+    const bool ramping=match.fixedIEC && match.remaining;
     float high=0;
     double left=0,lowest=1;
     unsigned clipped=0;
@@ -124,10 +153,13 @@ static OSStatus render(AudioObjectID,const AudioTimeStamp*,const AudioBufferList
             if(i%2 && !--fade) current=nextBank;
         }
         // Exclude the mixed filter transition from the new measurement.
-        if(!transitioning)match.sample(x,std::clamp(y,-1.,1.),i%2);
+        if(!match.fixedIEC && !transitioning)match.sample(x,std::clamp(y,-1.,1.),i%2);
         if(!(i%2))dryMix=std::clamp(dryMix+(dry ? 1:-1),0,512);
         if(dryMix)y+=(x*match.gain-y)*(dryMix/512.);
-        if(i%2 && !transitioning)match.finishFrame();
+        if(i%2){
+            if(match.fixedIEC)match.rampFixed();
+            else if(!transitioning)match.finishFrame();
+        }
         if(!(i%2)){left=y;continue;}
         if(limiting)lowest=std::min(lowest,limiter.process(left,y));
         const double framePeak=std::max(std::abs(left),std::abs(y));
@@ -136,6 +168,8 @@ static OSStatus render(AudioObjectID,const AudioTimeStamp*,const AudioBufferList
         samples[i-1]=std::clamp(left,-1.,1.);
         samples[i]=std::clamp(y,-1.,1.);
     }
+    if(ramping)match.reading.gainDB=20*std::log10(match.gain);
+    readings.publish(match.reading);
     spectrum.push((float*)dst.mData,int(dst.mDataByteSize/(2*sizeof(float))));
     peak=std::max(peak.load(),high);
     if(status>=0)status=1;
@@ -209,7 +243,7 @@ int startEQ(int enableLimiter,double ceilingDB,int truePeak){
     maximumTP=0;
     limiter.prepare(format.mSampleRate,ceilingDB,limiting && truePeak);
     match.prepare(format.mSampleRate);
-    match.reset(tunings.value().seed,true);
+    match.reset(tunings.value().seed,true,tunings.value().fixedIEC);
     readings.publish(match.reading);
     dryMix=bypass.load() ? 512:0;
     err=AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)config,&device);

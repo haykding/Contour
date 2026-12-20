@@ -36,7 +36,7 @@ int main(){
     enableSpectrum(1);
     Filter filters[35];
     for(int i=0;i<35;i++)filters[i]=design(0,50+i*230,1.5,2,44100,0);
-    configureEQ(filters,20,-6,-6);
+    configureEQ(filters,20,-6,-6,0);
     std::atomic<bool> done{false};
     unsigned transitions=0;
     std::thread audio([&]{
@@ -62,7 +62,7 @@ int main(){
     float bins[320];
     while(!done){
         ++edits;
-        configureEQ(filters,edits%2 ? 35:20,edits%2 ? -6:5,-3);
+        configureEQ(filters,edits%2 ? 35:20,edits%2 ? -6:5,-3,edits%4<2);
         setMatchedBypass(edits%16<4);
         enableSpectrum(edits%32!=0);
         if(readSpectrum(bins,320,44100,20000)){

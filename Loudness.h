@@ -23,6 +23,13 @@ struct LoudnessMatch {
     int index=0,count=0,frames=0,hop=4800;
     double gain=1,target=1,step=0;
     MatchReading reading{};
+    bool fixedIEC=false;
+    int remaining=0;
+    void rampFixed(){
+        if(!remaining)return;
+        gain+=step;
+        if(!--remaining)gain=target;
+    }
 
     void prepare(double rate){
         hop=std::max(1,int(std::round(rate/10)));
@@ -37,7 +44,8 @@ struct LoudnessMatch {
         highpass={1,-2,1,2*(k*k-1)/d,(1-u+k*k)/d};
         reset(1,true);
     }
-    void reset(double seed,bool immediate){
+    void reset(double seed,bool immediate,bool fixed=false){
+        fixedIEC=fixed;
         index=count=frames=0;
         partial={};
         for(auto section:{&shelf,&highpass})
@@ -45,7 +53,8 @@ struct LoudnessMatch {
         target=std::clamp(seed,1e-15,1.);
         if(immediate)gain=target;
         step=(target-gain)/hop;
-        reading={0,0,20*std::log10(gain),0};
+        remaining=fixed && gain!=target ? hop:0;
+        reading={0,0,20*std::log10(gain),fixed ? 4:0};
     }
     double energy(double x,int lane){
         double y=highpass.run(shelf.run(x,lane),lane);

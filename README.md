@@ -4,7 +4,7 @@
 
 **Contour is a system-wide parametric headphone equalizer for macOS.** Choose your headphones, fit a target curve with Auto Flat and fine-tune the bass, mids and treble. Switch between two tunings with A/B or compare against the original with loudness-matched bypass. Contour processes the default stereo output locally through Core Audio.
 
-[**Download Contour 1.1.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.1.0/Contour-1.1.0-arm64.dmg) · [Installation guide](docs/INSTALL.md) · [User guide](docs/GUIDE.md) · [Releases](https://github.com/haykding/Contour/releases/latest) · [Report an issue](https://github.com/haykding/Contour/issues)
+[**Download Contour 1.2.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.2.0/Contour-1.2.0-arm64.dmg) · [Installation guide](docs/INSTALL.md) · [User guide](docs/GUIDE.md) · [Releases](https://github.com/haykding/Contour/releases/latest) · [Report an issue](https://github.com/haykding/Contour/issues)
 
 [Buy me a coffee](https://buymeacoffee.com/haykding)
 
@@ -12,7 +12,35 @@
 
 *Auto Flat on the HD 660S2. White shows the original measurement, mint shows the EQ applied by the filters, and yellow predicts the result against the purple target.*
 
-## New in Contour 1.1
+## New in Contour 1.2
+
+### Auto Flat 2.0
+
+Pick a measured headphone preset with **⇧⌘H**, then click **Calibrate**. Preview a fit without interrupting playback. **Apply fit** replaces the numbered filters and enables automatic preamp while preserving your personal tone settings. Existing calibrations stay as saved until you apply a new fit.
+
+- **Fixture references.** Contour uses nine AutoEq reference shapes to account for differences between measurement setups. Start with the selected source’s reference, or give it a Neutral or Warm tilt.
+- **Source comparison.** Overlay measurements of the same model. Hover to compare measured, target and predicted levels and see how much correction applies at each frequency.
+- **Optional consensus.** Combine closely matching sources that share a specific measurement rig and reference. Check the model revision, pads or tips before including a source. You can still compare incompatible sources visually.
+- **Adaptive smoothing.** Smooth more broadly in the treble and where measurements disagree. Use manual smoothing for finer control.
+- **Narrow dip protection.** Reduce boosts into deep, narrow dips. White ticks show where protection intervenes.
+- **Reliability weighting.** Ease back on correction in less certain frequency regions. The estimate uses frequency and agreement between comparable measurements.
+- **Filter budget and Smart stop.** Choose a maximum of 2–20 filters. Smart stop skips another peak filter when it would improve the fit by less than 0.02 dB RMS.
+- **Target designer.** Drag points, double-click to add one, or type exact Hz and dB values. Edit 2–32 points with undo and redo.
+- **Deviation report.** Compare predicted error before and after fitting, both overall and by frequency region. See the effect of personal tone separately.
+
+### Fixed loudness matching
+
+**Matched bypass** now defaults to a fixed offset calculated from the IEC 60268-1 programme spectrum, K-weighting, your stereo filters and preamp. The gain stays steady as the music changes. Contour plays no reference noise. The offset estimates a match, so individual recordings may still differ in perceived loudness.
+
+Prefer the previous behavior? Choose **Audio → Bypass matching → Adaptive · Short-term LUFS**. Contour remembers your choice. Both modes only attenuate the bypass signal. A and B retain their own preamp settings.
+
+| Compare measurement sources | Design a personal target |
+| --- | --- |
+| ![Four HD 660S2 measurement sources](docs/images/calibration-sources.png) | ![Editable target with frequency and gain controls](docs/images/calibration-design.png) |
+
+[Explore calibration controls and examples](docs/GUIDE.md#calibrate--auto-flat-20)
+
+## Output protection and playback
 
 - **Output protection.** Set extra headroom for Auto preamp and enable a stereo lookahead limiter. Choose sample detection or **8× true peak** to catch peaks between samples. Check gain reduction, clipped frames and session peak in the [Protection panel](docs/GUIDE.md#output-protection).
 - **Live EQ starts while music is paused.** Switch it off and back on without starting your player first. The audio engine now passes tuning changes to the render callback without locks.
@@ -30,18 +58,18 @@ Press **⇧⌘H** and search by model. The offline library includes **8,850 pres
 
 - **Auto Flat** fits up to 20 filters to Flat, Harman 2018, Neutral, Warm or a custom target. Adjust the correction range, smoothing, strength and boost or cut limits.
 - **Parametric EQ** supports up to 32 bands with independent channel selection. Drag the filter handles or enter frequency, gain and Q. Add bass, midrange and treble adjustments separately.
-- **Listen and compare** with A/B slots and real-time LUFS-based matched bypass. Use the spectrum analyzer, hover readout and filter solo to investigate a specific frequency.
+- **Listen and compare** with A/B slots and matched bypass using a fixed IEC 60268-1 programme reference or adaptive short-term LUFS. Use the spectrum analyzer, hover readout and filter solo to investigate a specific frequency.
 - **Keep your setup** with per-output presets, menu bar controls, optional global shortcuts and launch at login. Exchange presets in Equalizer APO and AutoEq text formats.
 
 | Individual filter shapes | Advanced Auto Flat |
 | --- | --- |
 | ![Ten parametric filters and the measured response](docs/images/default.png) | ![Natural mode correcting bass more strongly than treble](docs/images/advanced.png) |
 
-The predicted curve uses a reference measurement. Your fit, ear pads and individual headphones can change what you hear. Harman 2018, Neutral and Warm use an over-ear reference even when you select an in-ear model.
+The predicted curve uses a reference measurement. Your fit, ear pads and individual headphones can change what you hear. The original Auto Flat workflow uses an over-ear reference for Harman 2018, Neutral and Warm. Choose **Calibrate** to use the selected source’s reference.
 
 ## Install on macOS
 
-[**Download Contour 1.1.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.1.0/Contour-1.1.0-arm64.dmg) · macOS 14.4 or later
+[**Download Contour 1.2.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.2.0/Contour-1.2.0-arm64.dmg) · macOS 14.4 or later
 
 Open the DMG, drag **Contour** to **Applications**, then eject the disk and open Contour from Applications. The app and DMG are ad hoc signed and have not been notarized by Apple. Read the [first-launch instructions](docs/INSTALL.md#install-with-finder) if macOS cannot verify the developer.
 
@@ -64,7 +92,7 @@ After building, use a Python environment with `dmgbuild==2.0.0` installed. These
 ```sh
 mkdir -p .build/release
 swift Tools/InstallerArt.swift
-dmgbuild -s Tools/dmg.py "Contour 1.1.0" ".build/release/Contour-1.1.0-$(uname -m).dmg"
+dmgbuild -s Tools/dmg.py "Contour 1.2.0" ".build/release/Contour-1.2.0-$(uname -m).dmg"
 ```
 
 ## Credits and licensing

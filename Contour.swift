@@ -127,6 +127,7 @@ struct Correction:Codable,Equatable {
     var advanced:FitOptions?
     // Missing in earlier presets. Zero permits boosts only.
     var cutLimit:Double?
+    var calibration:Calibration?
     var limitsText:String {
         let format=EQNumberFormat()
         let lower=cutLimit.map{" / −"+format.format($0)} ?? ""
@@ -135,10 +136,14 @@ struct Correction:Codable,Equatable {
     var options:FitOptions {advanced ?? FitOptions()}
     static let legacy=Correction(limit:15)
     static let anchors=[50.0,250,1000,4000,12000]
-    func values()->[Double] {
+    func values(_ id:String?=nil)->[Double] {
         let raw=HDMeasurement.samples
         if target == .flat { return Array(repeating:0,count:raw.count) }
-        if target == .harman {return HDMeasurement.harman}
+        let reference=calibration == nil ? HDMeasurement.harman : (CalibrationCatalog.shared.target(id) ?? HDMeasurement.harman)
+        if target == .harman {return reference}
+        if target == .custom,let points=calibration?.points,points.count>=2 {
+            return raw.map{Anchor.curve(points,$0.0)}
+        }
         let levels:[Double]
         switch target {
         case .neutral: levels=[0,0,0,0,0]
@@ -155,7 +160,7 @@ struct Correction:Codable,Equatable {
             let adjustment=levels[j]+t*(levels[i]-levels[j])
             if target == .custom {return adjustment}
             let bass=4.0/(1+pow(hz/130,4))
-            return HDMeasurement.harman[index]-bass+adjustment
+            return reference[index]-bass+adjustment
         }
     }
 }
@@ -203,21 +208,33 @@ struct Profile:Codable,Equatable {
     }
     static let previousHD = Profile(name:"HD 660S2 · Approx.",bands:zip([32.0,64,125,250,500,1000,2000,4000,8000,16000],[6.8,2.4,-0.7,-2.9,0.1,-1.9,1.2,0,3.7,-4.3]).map{Band(hz:$0,gain:$1)})
     static let fitName = "HD 660S2 · Auto Flat"
-    static func fitted(_ rate:Double,_ config:Correction?=nil,headphoneID:String?=nil) -> Profile {
+    static func fitted(_ rate:Double,_ config:Correction?=nil,headphoneID:String?=nil,plan:FitPlan?=nil) -> Profile {
         let samples = Headphones.samples(headphoneID)
         let options=config ?? .legacy
         var result=Profile(correction:config,fitRate:rate,name:fitTitle(headphoneID),bands:[],headphoneID:headphoneID)
         guard options.strength>0,!samples.isEmpty else {return result}
         let tuning=options.options
-        let measured=tuning.measurement(samples)
-        let target=options.values()
-        let desired=config==nil ? measured : samples.indices.map { i in
-            let correction=(target[i]-measured[i])*options.strength/100
-            let requested=correction*tuning.amount(samples[i].0)
-            return -max(-(options.cutLimit ?? .infinity),min(options.limit,requested))
+        let desired:[Double]
+        if options.calibration != nil {
+            if let plan {desired=plan.desired}
+            else {
+                let sources=SourceCurve.load(headphoneID)
+                guard !sources.isEmpty else {return result}
+                desired=FitPlan.make(options,sources).desired
+            }
+        } else {
+            let measured=tuning.measurement(samples)
+            let target=options.values()
+            desired=config==nil ? measured : samples.indices.map { i in
+                let correction=(target[i]-measured[i])*options.strength/100
+                let requested=correction*tuning.amount(samples[i].0)
+                return -max(-(options.cutLimit ?? .infinity),min(options.limit,requested))
+            }
         }
-        var bands = Array(repeating:EQBand(),count:20)
-        let n = fitFlat(samples.map{$0.0},desired,Int32(samples.count),rate,&bands,20,tuning.low,tuning.high)
+        let capacity=Int32(min(20,max(2,options.calibration?.budget ?? 20)))
+        var bands = Array(repeating:EQBand(),count:Int(capacity))
+        let fit=options.calibration?.smart==true ? fitSmart:fitFlat
+        let n = fit(samples.map{$0.0},desired,Int32(samples.count),rate,&bands,capacity,tuning.low,tuning.high)
         if config != nil {limitFit(&bands,n,rate,options.limit,options.cutLimit ?? -1)}
         result.bands=bands.prefix(Int(n)).filter{config==nil || $0.gain != 0}.map {
             Band(hz:$0.hz,gain:$0.gain,q:$0.q,kind:Int($0.kind))
@@ -280,15 +297,16 @@ struct DBAxis:Equatable {
     func gain(_ position:Double)->Double {upper-position*(upper-lower)}
 }
 
-// The measurement grid is equally spaced in log frequency. Average stereo
-// power on that grid to estimate the gain for a pink-noise reference.
-func matchedDryGain(_ response:[(Double,Double)],preamp:Double)->Double {
-    guard !response.isEmpty else {return min(0,preamp)}
-    var power=0.0
-    for (l,r) in response {
-        power += pow(10,l/10)+pow(10,r/10)
+// Use one shared gain for both channels. The preamp is already in dB.
+func matchedDryGain(_ response:[(Double,Double)],preamp:Double,weights:[Double])->Double {
+    precondition(response.count==weights.count)
+    var power=0.0,reference=0.0
+    for (i,pair) in response.enumerated() {
+        power += weights[i]*(pow(10,pair.0/10)+pow(10,pair.1/10))
+        reference += weights[i]
     }
-    let db=preamp + 10*log10(max(1e-30,power/(2*Double(response.count))))
+    guard reference>0 else {return min(0,preamp)}
+    let db=preamp + 10*log10(max(1e-30,power/(2*reference)))
     return min(0,db)
 }
 
@@ -304,6 +322,15 @@ class Model:ObservableObject {
     private var otherDraft:Correction?
     private var otherFit:Profile?
     private(set) var dryGain=0.0
+    private var iecWeights=[Double]()
+    private var iecRate=0.0
+    @Published var adaptiveMatch=load("adaptiveMatch",false) {
+        didSet {
+            guard oldValue != adaptiveMatch else {return}
+            save("adaptiveMatch",adaptiveMatch)
+            sendAudio()
+        }
+    }
     var slotName:String {usingB ? "B":"A"}
     var otherName:String {usingB ? "A":"B"}
 
@@ -345,7 +372,7 @@ class Model:ObservableObject {
     }
     private func sendAudio(){
         let filters=baseFilters+toneFilters
-        configureEQ(filters,Int32(filters.count),preamp,dryGain)
+        configureEQ(filters,Int32(filters.count),preamp,dryGain,adaptiveMatch ? 0:1)
         setMatchedBypass(bypassed ? 1:0)
     }
 
@@ -404,6 +431,12 @@ class Model:ObservableObject {
     @Published var editingLimits=false
     @Published var editingTarget=false
     @Published var editingFit=false
+    @Published var calibrating=false
+    var calibrationPage=CalPage.sources
+    func openCalibration(_ page:CalPage){
+        calibrationPage=page
+        calibrating=true
+    }
     let fitDraft=FitDraft()
     func openAdvanced(){
         fitDraft.tuning=draft.options
@@ -433,13 +466,13 @@ class Model:ObservableObject {
             applyCorrection(newSession:true)
         }
     }
-    func applyCorrection(newSession:Bool=false){
+    func applyCorrection(newSession:Bool=false,preview:Profile?=nil){
         guard !samples.isEmpty else {return}
-        var next=Profile.fitted(rate,draft,headphoneID:profile.headphoneID)
+        var next=preview ?? Profile.fitted(rate,draft,headphoneID:profile.headphoneID)
         fitted=next
         next.tone=profile.tone
         if !newSession && !isFlat {next.name=profile.name}
-        save("correction",draft)
+        if draft.calibration==nil {save("correction",draft)}
         profile=next
         showFilters=false
         showTarget=true
@@ -635,6 +668,7 @@ class Model:ObservableObject {
     }
     func update(){
         if loadedHeadphone != profile.headphoneID {
+            cachedTarget=nil
             loadedHeadphone=profile.headphoneID
             samples=Headphones.samples(loadedHeadphone)
             catalogProfile=Headphones.item(loadedHeadphone)?.profile
@@ -646,7 +680,7 @@ class Model:ObservableObject {
         if cachedSolo != soloID || baseRate != rate || baseBands != profile.bands {rebuildBase()}
         if cachedTarget != applied {
             cachedTarget=applied
-            targetValues=applied.values()
+            targetValues=applied.values(profile.headphoneID)
         }
         let sampleRate=rate
         let tone=soloID == nil ? profile.toneSettings.filters:[]
@@ -687,7 +721,13 @@ class Model:ObservableObject {
         excess=max(0,peak+trim)
         toneFilters=extra
         // Use filter gains only, before adding the raw headphone response.
-        dryGain=matchedDryGain(measuredGains,preamp:trim)
+        if iecRate != sampleRate || iecWeights.count != measuredGains.count {
+            let grid=HDMeasurement.samples.prefix(measuredGains.count).map{$0.0}
+            iecWeights=Array(repeating:0,count:grid.count)
+            iecReferenceWeights(grid,Int32(grid.count),sampleRate,&iecWeights)
+            iecRate=sampleRate
+        }
+        dryGain=matchedDryGain(measuredGains,preamp:trim,weights:iecWeights)
         sendAudio()
     }
     func toggle(){
@@ -709,6 +749,7 @@ class Model:ObservableObject {
     func tick(){
         let id=outputID(), sr=outputRate()
         if id != route || max(32000,sr) != rate {
+            calibrating=false
             let wasLive=live
             stopEQ(); live=false;route=id;rate=max(32000,sr);device=String(cString:outputName())
             let uid=String(cString:outputUID())
@@ -1064,7 +1105,7 @@ final class PeakMeter:ObservableObject {
     @Published private(set) var percent=0
     @Published private(set) var matchText="Measuring…"
     func showMatch(_ value:MatchReading){
-        let mode=value.mode==2 ? "LUFS match" : value.mode==3 ? "Hold" : "Measuring"
+        let mode=value.mode==4 ? "IEC fixed" : value.mode==2 ? "LUFS match" : value.mode==3 ? "Hold" : "Measuring"
         let text=mode+String(format:" · %.1f dB",value.gainDB)
         if text != matchText {matchText=text}
     }
@@ -1103,7 +1144,7 @@ private struct MatchLabel:NSViewRepresentable {
         field.alignment = .right
         field.font = .monospacedDigitSystemFont(ofSize:12,weight:.medium)
         field.textColor = .systemOrange
-        field.toolTip="Bypass attenuation follows the difference in short-term LUFS. Hold keeps the last setting during quiet passages."
+        field.toolTip="IEC fixed keeps a constant offset. Adaptive LUFS follows the music and holds during quiet passages. Choose in Audio → Bypass matching."
         field.observer=peak.$matchText.sink { [weak field] in field?.stringValue=$0 }
         return field
     }
@@ -1362,7 +1403,7 @@ struct Editor:View {
             Divider().frame(height:22)
             Button(m.bypassed ? "Return to "+m.slotName : "Matched bypass"){m.toggleBypass()}
                 .foregroundStyle(m.bypassed ? Color.orange:Color.primary).fixedSize()
-                .help("Compare with unfiltered audio matched by short-term LUFS. The graph shows the edited EQ.")
+                .help("Compare with unfiltered audio. Choose fixed IEC or adaptive LUFS in Audio → Bypass matching.")
             Toggle("Live EQ",isOn:Binding(get:{m.live},set:{_ in m.toggle()})).toggleStyle(.switch).tint(mint).fixedSize()
         }
     }
@@ -1407,10 +1448,10 @@ struct Editor:View {
     var correctionPanel:some View {
         HStack(spacing:7) {
             Picker("Target",selection:$m.draft.target){
-                ForEach(TargetCurve.allCases,id:\.self){t in Text(t.rawValue).tag(t)}
+                ForEach(TargetCurve.allCases,id:\.self){t in Text(t == .harman && m.draft.calibration != nil ? "Fixture":t.rawValue).tag(t)}
             }.frame(width:168)
             if m.draft.target == .custom {
-                Button {m.editingTarget=true} label:{Image(systemName:"pencil")}
+                Button {if m.draft.calibration != nil {m.openCalibration(.design)} else {m.editingTarget=true}} label:{Image(systemName:"pencil")}
                     .help("Edit custom target")
                     .popover(isPresented:$m.editingTarget) {
                         VStack(alignment:.leading,spacing:10){
@@ -1426,8 +1467,10 @@ struct Editor:View {
                         }.padding()
                     }
             }
-            Button(action:m.openAdvanced){
-                Label(m.draft.options.preset?.rawValue ?? "Custom",systemImage:"slider.horizontal.3")
+            Button {
+                if m.draft.calibration != nil {m.openCalibration(.fit)} else {m.openAdvanced()}
+            } label:{
+                Label(m.draft.calibration != nil ? "2.0" : (m.draft.options.preset?.rawValue ?? "Custom"),systemImage:"slider.horizontal.3")
             }.fixedSize().help("Advanced Auto Flat · range, smoothing and regional strength")
                 .accessibilityLabel("Advanced Auto Flat")
             Text("Strength")
@@ -1477,6 +1520,9 @@ struct Editor:View {
                         .help("Headphone presets (⇧⌘H)").accessibilityLabel("Headphone presets")
                     Text(Headphones.item(m.profile.headphoneID)?.model ?? "Frequency response").font(.headline).lineLimit(1).help(m.measurementHelp)
                     if m.splitOutput {Text("● L").foregroundStyle(mint);Text("● R").foregroundStyle(.orange)}
+                    Button {m.openCalibration(.sources)} label:{
+                        Label("Calibrate",systemImage:"waveform.path.ecg").foregroundStyle(m.applied.calibration == nil ? Color.primary:mint)
+                    }.disabled(m.samples.isEmpty || m.soloID != nil).help("Advanced Auto Flat 2.0 · compare sources, design a target and preview correction")
                     Button(m.isFlat ? "Restore previous" : "Auto Flat") {m.switchFlat()}
                         .disabled(m.samples.isEmpty)
                         .help("Fit the selected headphone measurement to a target. Restore previous returns to your last settings.")
@@ -1568,6 +1614,9 @@ struct Editor:View {
                 m.showMeasured=true
                 m.library=nil
             }
+        }
+        .sheet(isPresented:$m.calibrating){
+            CalibrationEditor(model:m,start:m.calibrationPage)
         }
         .sheet(isPresented:$m.editingFit){
             AdvancedFitEditor(edit:m.fitDraft,strength:m.draft.strength,rate:m.rate,cancel:{m.editingFit=false},apply:m.applyAdvanced)

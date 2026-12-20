@@ -1,7 +1,7 @@
 // Offline fit on the measurement's logarithmically spaced samples.
 // Keep this out of the audio callback. Reuse the exact playback biquads.
 #include <vector>
-int fitFlat(const double *hz,const double *db,int count,double rate,EQBand *out,int capacity,double low,double high){
+static int fitResponse(const double *hz,const double *db,int count,double rate,EQBand *out,int capacity,double low,double high,bool smart){
     while(count>0 && hz[count-1]>rate*.499) --count;
     if(count<3 || capacity<2) return 0;
     const double lo=std::max(low,hz[0]),hi=std::min(high,hz[count-1]);
@@ -65,6 +65,17 @@ int fitFlat(const double *hz,const double *db,int count,double rate,EQBand *out,
             if(loss(b)<loss(best))best=b;
         }
         if(fabs(best.gain)<.05)break;
+        if(smart){
+            // Stop when the next peak buys less than 0.02 dB RMS in range.
+            auto filter=design(best.kind,best.hz,best.gain,best.q,rate,0);
+            double before=0,after=0;
+            int points=0;
+            for(int i=0;i<count;i++)if(hz[i]>=lo && hz[i]<=hi){
+                double e=residual[i],next=e+response(filter,hz[i],rate);
+                before+=e*e; after+=next*next; ++points;
+            }
+            if(!points || sqrt(before/points)-sqrt(after/points)<.02)break;
+        }
         append(best);
         if(n%4==0) for(int i=0;i<n;i++){
             apply(out[i],-1);
@@ -82,6 +93,13 @@ int fitFlat(const double *hz,const double *db,int count,double rate,EQBand *out,
     }
     std::sort(out,out+n,[](EQBand a,EQBand b){return a.hz<b.hz;});
     return n;
+}
+
+int fitFlat(const double *hz,const double *db,int count,double rate,EQBand *out,int capacity,double low,double high){
+    return fitResponse(hz,db,count,rate,out,capacity,low,high,false);
+}
+int fitSmart(const double *hz,const double *db,int count,double rate,EQBand *out,int capacity,double low,double high){
+    return fitResponse(hz,db,count,rate,out,capacity,low,high,true);
 }
 
 // Enforce a peak limit on the actual cascade. Search the whole digital band,

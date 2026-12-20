@@ -11,4 +11,4 @@ cmp Info.plist Contour.app/Contents/Info.plist
 cmp Assets/HD660S2.csv Contour.app/Contents/Resources/HD660S2.csv
 cmp Assets/Contour.icns Contour.app/Contents/Resources/Contour.icns
 cmp Assets/Harman2018.csv Contour.app/Contents/Resources/Harman2018.csv
-for file in Headphones.json Responses.bin AutoEq-LICENSE.txt; do cmp "Assets/$file" "Contour.app/Contents/Resources/$file"; done
+for file in Calibration.json Headphones.json Responses.bin AutoEq-LICENSE.txt; do cmp "Assets/$file" "Contour.app/Contents/Resources/$file"; done
