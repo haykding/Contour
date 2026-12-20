@@ -4,7 +4,7 @@
 
 A native macOS parametric equalizer for headphones. Start with a measured headphone preset, shape the sound to your taste and compare two tunings while you listen. Contour processes the default stereo output locally through Core Audio.
 
-[**Install Contour**](docs/INSTALL.md) · [User guide](docs/GUIDE.md) · [Download source](https://github.com/haykding/Contour/releases/latest) · [Report an issue](https://github.com/haykding/Contour/issues)
+[**Download Contour 1.0.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.0.0/Contour-1.0.0-arm64.dmg) · [Installation guide](docs/INSTALL.md) · [User guide](docs/GUIDE.md) · [Releases](https://github.com/haykding/Contour/releases/latest) · [Report an issue](https://github.com/haykding/Contour/issues)
 
 ![Contour fitting 20 filters to the Harman 2018 target for the Sennheiser HD 660S2](docs/images/harman.png)
 
@@ -29,24 +29,31 @@ Press **⇧⌘H** and search by model. The offline library includes **8,850 pres
 
 The predicted curve uses a reference measurement. Your fit, ear pads and individual headphones can change what you hear. Harman 2018, Neutral and Warm use an over-ear reference even when you select an in-ear model.
 
-## Install from source
+## Install on macOS
 
-Contour targets **macOS 14.4 or newer**. Version 1.0 was tested on Apple silicon with macOS 27.3. The installer builds and signs the app locally. If needed, run `xcode-select --install` first and wait for Apple's tools to finish installing.
+[**Download Contour 1.0.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.0.0/Contour-1.0.0-arm64.dmg) · macOS 14.4 or later
 
-```sh
-git clone --depth 1 --branch v1.0.0 https://github.com/haykding/Contour.git
-cd Contour
-./install.sh
-open "$HOME/Applications/Contour.app"
-```
+Open the DMG, drag **Contour** to **Applications**, then eject the disk and open Contour from Applications. The DMG is ad hoc signed and has not been notarized by Apple. Read the [first-launch instructions](docs/INSTALL.md#install-with-finder) if macOS cannot verify the developer.
 
-Live EQ starts off. Choose your headphones before enabling it. Allow system audio access when prompted. Contour stores no audio recordings. Closing the window leaves the utility in the menu bar.
+![Drag Contour to Applications](docs/images/installer.png)
 
-See the [installation manual](docs/INSTALL.md) for the ZIP option, audio requirements, troubleshooting, updates and removal.
+Live EQ starts off. Choose your headphones before enabling it. Allow system audio access when prompted. Closing the window leaves the utility in the menu bar.
+
+See the [installation manual](docs/INSTALL.md) for audio requirements, troubleshooting, source builds and removal.
 
 ## Development
 
 Run `./build.sh` to create a local Contour.app, then `./test.sh` for audio and bundle checks. Run `./qa.sh` in a macOS desktop session for offline UI tests, screenshots, benchmarks and sanitizer checks. The implementation uses SwiftUI, AppKit, Core Audio and Accelerate.
+
+### Package a disk image
+
+After building, use a Python environment with `dmgbuild==2.0.0` installed. These commands package the local app for its build architecture.
+
+```sh
+mkdir -p .build/release
+swift Tools/InstallerArt.swift
+dmgbuild -s Tools/dmg.py "Contour 1.0.0" ".build/release/Contour-1.0.0-$(uname -m).dmg"
+```
 
 ## Credits and licensing
 
