@@ -6,6 +6,8 @@ A native macOS parametric equalizer for headphones. Start with a measured headph
 
 [**Download Contour 1.0.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.0.0/Contour-1.0.0-arm64.dmg) · [Installation guide](docs/INSTALL.md) · [User guide](docs/GUIDE.md) · [Releases](https://github.com/haykding/Contour/releases/latest) · [Report an issue](https://github.com/haykding/Contour/issues)
 
+[Buy me a coffee](https://buymeacoffee.com/haykding)
+
 ![Contour fitting 20 filters to the Harman 2018 target for the Sennheiser HD 660S2](docs/images/harman.png)
 
 *Auto Flat on the HD 660S2. White shows the original measurement, mint shows the EQ applied by the filters, and yellow predicts the result against the purple target.*
