@@ -1,0 +1,29 @@
+#pragma once
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct { double b0,b1,b2,a1,a2; int channel; } Filter;
+Filter design(int type,double hz,double gain,double q,double rate,int channel);
+double response(Filter filter,double hz,double rate);
+typedef struct { double hz,gain,q; int kind; } EQBand;
+int fitFlat(const double *hz,const double *db,int count,double rate,EQBand *result,int capacity,double low,double high);
+void limitFit(EQBand *bands,int count,double rate,double boost,double cut);
+typedef struct {double dryLUFS,wetLUFS,gainDB; int mode;} MatchReading;
+MatchReading matchReading(void);
+void setMatchedBypass(int enabled);
+void configureEQ(const Filter *filters,int count,double preamp,double initialDryDB);
+double outputRate(void);
+unsigned outputID(void);
+const char *outputName(void);
+const char *outputUID(void);
+int startEQ(void);
+void stopEQ(void);
+int health(void);
+unsigned renderedBlocks(void);
+double meter(void);
+void enableSpectrum(int enabled);
+int readSpectrum(float *out,int count,double rate,double top);
+int testEQ(void);
+#ifdef __cplusplus
+}
+#endif

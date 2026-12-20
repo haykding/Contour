@@ -1,0 +1,137 @@
+// Exercise the actual Core Audio callback without opening any devices.
+#include "Audio.mm"
+#include <cassert>
+int main(){
+    // Reference S readings from FFmpeg ebur128 at t=4.0, stereo.
+    for(int rate:{32000,44100,48000,96000,192000}){
+        match.prepare(rate);
+        for(int i=0;i<4*rate;i++){
+            double t=2*M_PI*i/rate;
+            double l=.12*sin(63*t)+.06*sin(1000*t),r=.08*sin(4000*t);
+            match.sample(l,l*.5,0);match.sample(r,r*.5,1);
+            match.finishFrame();
+        }
+        auto result=match.reading;
+        printf("%d Hz %.3f LUFS, compensation %.3f dB\n",rate,result.dryLUFS,result.gainDB);
+        if(result.mode!=2 || fabs(result.dryLUFS+(rate>=96000?19.3:19.2))>.055 ||
+           fabs(result.gainDB+6.0206)>.0001 || fabs(result.wetLUFS-result.dryLUFS-result.gainDB)>.0001)return 1;
+    }
+    match.prepare(48000);
+    float src[1920],dst[1920];
+    for(int i=0;i<960;i++)src[i*2]=src[i*2+1]=0.2*sin(2*M_PI*i/48);
+    AudioBufferList input{1,{{2,sizeof src,src}}},output{1,{{2,sizeof dst,dst}}};
+    auto run=[&]{ render(0,nullptr,&input,nullptr,&output,nullptr,nullptr); };
+    configureEQ(nullptr,0,0,0);run();run();
+    for(int i=0;i<1920;i++)assert(src[i]==dst[i]);
+    // Use a bin-centered stereo signal. Opposite phase must not cancel.
+    float spectrumBins[320];
+    enableSpectrum(1);
+    for(int block=0;block<12;block++){
+        for(int i=0;i<960;i++){
+            src[2*i]=.5f*sin(2*M_PI*(i+960*block)*171/8192);
+            src[2*i+1]=-src[2*i];
+        }
+        run();
+        for(int i=0;i<1920;i++)if(src[i]!=dst[i])return 11;
+    }
+    if(!readSpectrum(spectrumBins,320,48000,23952))return 12;
+    auto strongest=std::max_element(spectrumBins,spectrumBins+320);
+    double found=10*pow(2395.2,(strongest-spectrumBins)/319.);
+    printf("Spectrum peak %.1f Hz at %.3f dBFS\n",found,*strongest);
+    if(fabs(found-1002)>16 || fabs(*strongest+6.0206)>.01)return 13;
+    if(readSpectrum(spectrumBins,320,48000,23952))return 14;
+    std::fill_n(src,1920,0.f);
+    for(int j=0;j<10;j++)run();
+    if(!readSpectrum(spectrumBins,320,48000,23952))return 15;
+    for(float x:spectrumBins)if(!std::isfinite(x) || x>-90)return 16;
+    enableSpectrum(0);run();
+    if(readSpectrum(spectrumBins,320,48000,23952))return 17;
+    for(int i=0;i<960;i++)src[i*2]=src[i*2+1]=0.2*sin(2*M_PI*i/48);
+    blocks=0;run();run();
+    Filter band=design(0,1000,6,1,48000,1);
+    configureEQ(&band,1,-6,0);run();run();
+    for(int i=0;i<1920;i+=2){
+        assert(fabs(dst[i]-src[i])<1e-5);
+        assert(fabs(dst[i+1]-src[i+1]*pow(10.,-6./20))<1e-5);
+    }
+    assert(health()==1 && meter()>0);
+    assert(meter()==0 && renderedBlocks()==4);
+    src[0]=NAN;src[3]=INFINITY;run();
+    for(float sample:dst) assert(std::isfinite(sample));
+    src[0]=0;src[3]=src[2]; // Restore both sine channels after the invalid-input test.
+    // Compare the actual time-domain output of all 35 slots against their product.
+    Filter chain[35];
+    for(int i=0;i<35;i++) chain[i]=design(0,1000,0.2,1,48000,0);
+    configureEQ(chain,35,-7,-6);run();run();run();
+    assert(current.n==35);
+    for(int i=0;i<1920;i+=2)assert(fabs(dst[i]-src[i])<0.0001);
+    // Switch a stereo EQ to an attenuated dry signal and back without
+    // stopping the callback. Verify the dry path and both ends of the fade.
+    setMatchedBypass(1);run();
+    if(current.n!=35 || dryMix!=512 || fade)return 2;
+    for(int i=0;i<1920;i++){
+        const double mix=std::min(1.,(i/2+1)/512.);
+        assert(fabs(dst[i]-src[i]*(1+mix*(pow(10.,-6./20)-1)))<1e-4);
+    }
+    setMatchedBypass(0);
+    configureEQ(chain,20,-4,0);run();run();
+    assert(current.n==20 && fade==0);
+    for(int i=0;i<1920;i++)assert(fabs(dst[i]-src[i])<1e-4);
+    // Bypass must track the *inaudible* wet path and its stereo power.
+    configureEQ(&band,1,-6,-10);setMatchedBypass(1);
+    for(int i=0;i<165;i++)run();
+    double expected=sqrt((1+pow(10.,-.6))/2);
+    if(matchReading().mode!=2 || fabs(match.gain-expected)>.0001)return 3;
+    for(int i=0;i<1920;i++)if(fabs(dst[i]-expected*src[i])>1e-5)return 4;
+    double last=match.gain;
+    std::fill_n(src,1920,0.f);
+    for(int i=0;i<175;i++)run();
+    if(matchReading().mode!=3 || fabs(match.gain-last)>.0001)return 5;
+    for(int i=0;i<960;i++)src[i*2]=src[i*2+1]=.15*sin(2*M_PI*i/480);
+    for(int i=0;i<170;i++)run();
+    if(fabs(match.gain-sqrt((1+pow(10.,response(band,100,48000)/10))/2)*pow(10.,-.3))>.0001)return 6;
+    configureEQ(nullptr,0,6,0);run();
+    if(match.count!=0)return 7;
+    for(int i=0;i<165;i++)run();
+    if(match.gain!=1)return 8;
+    setMatchedBypass(0);run();
+    printf("PASS: live match, bypass tracking, silence, tone changes, reset and unity ceiling.\n");
+    // Run across smaller blocks, including a new configuration during a fade.
+    input.mBuffers[0].mDataByteSize=output.mBuffers[0].mDataByteSize=64*8;
+    configureEQ(nullptr,0,-12,0);run();
+    assert(fade==448);
+    configureEQ(nullptr,0,-3,0);
+    for(int i=0;i<16;i++)run();
+    assert(fade==0 && current.n==0 && fabs(current.gain-pow(10.,-3./20))<1e-10);
+    configureEQ(nullptr,0,12,0);
+    std::fill_n(src,1920,0.9f);
+    for(int i=0;i<9;i++)run();
+    assert(meter()>1 && dst[0]==1);
+    for(unsigned bytes:{0u,4u,12u,511u}){
+        status=0;
+        input.mBuffers[0].mDataByteSize=output.mBuffers[0].mDataByteSize=bytes;
+        run();assert(health()==-1);
+    }
+    input.mBuffers[0].mDataByteSize=sizeof src;
+    run();assert(health()==-1);
+    output.mBuffers[0].mDataByteSize=sizeof dst;
+    status=0;
+    input.mBuffers[0].mNumberChannels=1;
+    run();assert(health()==-1);
+    for(float sample:dst)assert(sample==0);
+    // Check the extremes of the editor range for finite, stable coefficients.
+    int combinations=0;
+    for(double rate:{32000.,44100.,48000.,88200.,96000.,176400.,192000.})
+    for(int kind=0;kind<4;kind++)
+    for(double hz:{10.,20.,120.,1000.,4000.,16000.,24000.})
+    for(double gain:{-24.,-6.,0.,6.,24.})
+    for(double q:{0.1,0.707,1.,8.,30.}){
+        auto f=design(kind,hz,gain,q,rate,0);
+        assert(fabs(f.a2)<1 && 1+f.a1+f.a2>0 && 1-f.a1+f.a2>0);
+        assert(std::isfinite(response(f,hz,rate)));
+        Bank b{};b.n=1;b.f[0]=f;b.gain=1;
+        for(int i=0;i<2048;i++)assert(std::isfinite(b.run(i==0?1:0,0)));
+        combinations++;
+    }
+    printf("PASS: stereo rendering, invalid input, 35 filters, fades, clipping and %d stability cases.\n",combinations);
+}

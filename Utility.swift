@@ -1,0 +1,237 @@
+import AppKit
+import Carbon.HIToolbox
+import ServiceManagement
+import SwiftUI
+
+final class UtilityDelegate:NSObject,NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {false}
+}
+
+struct OutputPreset:Codable {
+    let device:String
+    let profile:Profile
+}
+
+extension Model {
+    var currentAssignment:OutputPreset? {assignments[deviceUID]}
+    func assign(_ profile:Profile?){
+        guard !deviceUID.isEmpty else {return}
+        assignments[deviceUID]=profile.map{OutputPreset(device:device,profile:$0)}
+    }
+    @discardableResult func recallDevice(_ uid:String)->Bool {
+        deviceUID=uid
+        guard !uid.isEmpty,let assignment=assignments[uid] else {return false}
+        choose(assignment.profile)
+        return true
+    }
+    // Keep device checks and audio health independent of editor visibility.
+    func startMonitoring(){
+        guard monitoring==nil else {return}
+        monitoring=Timer.publish(every:0.25,on:.main,in:.common).autoconnect()
+            .sink { [weak self] _ in self?.tick() }
+        termination=NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)
+            .sink { [weak self] _ in self?.flushWorking();stopEQ() }
+    }
+}
+
+struct OutputMenu:View {
+    @ObservedObject var m:Model
+    var body:some View {
+        Menu("Automatic preset"){
+            Text(m.device)
+            if let entry=m.currentAssignment {
+                Text("Assigned: "+entry.profile.name)
+                Button("Recall assigned tuning"){m.recallDevice(m.deviceUID)}
+                Button("Remove assignment"){m.assign(nil)}
+            } else {Text("No assignment")}
+            Divider()
+            Button("Use current tuning"){m.assign(m.profile)}
+                .disabled(m.deviceUID.isEmpty || (m.hasFit && m.pending))
+            Menu("Assign a preset"){
+                ForEach(m.presets,id:\.name){p in
+                    Button(p.name){m.assign(p);m.choose(p)}
+                }
+            }.disabled(m.deviceUID.isEmpty)
+            if !m.assignments.isEmpty {
+                Divider()
+                Menu("Remove assignment for…"){
+                    ForEach(m.assignments.keys.sorted(),id:\.self){uid in
+                        if let link=m.assignments[uid] {
+                            Button(link.device+" · "+link.profile.name){m.assignments.removeValue(forKey:uid)}
+                        }
+                    }
+                }
+            }
+        }.disabled(m.deviceUID.isEmpty && m.assignments.isEmpty)
+    }
+}
+
+struct LoginControl:View {
+    @ObservedObject var m:Model
+    var body:some View {
+        Toggle("Launch at Login",isOn:Binding(get:{m.loginEnabled},set:{enabled in
+            do {
+                if enabled {try SMAppService.mainApp.register()}
+                else {try SMAppService.mainApp.unregister()}
+                m.refreshLogin()
+                if m.loginPending {SMAppService.openSystemSettingsLoginItems()}
+            } catch {
+                m.refreshLogin()
+                NSAlert(error:error).runModal()
+            }
+        }))
+        if m.loginPending {
+            Button("Approve in Login Items…"){SMAppService.openSystemSettingsLoginItems()}
+        }
+    }
+}
+extension Model {
+    func refreshLogin(){
+        let status=SMAppService.mainApp.status
+        let pending=status == .requiresApproval
+        let enabled=status == .enabled || pending
+        if loginEnabled != enabled {loginEnabled=enabled}
+        if loginPending != pending {loginPending=pending}
+    }
+}
+
+struct FileActions:View {
+    @ObservedObject var m:Model
+    var body:some View {
+        Button("Import EQ Preset…"){m.importPreset()}.keyboardShortcut("i",modifiers:[.command,.shift])
+        Menu("Export EQ Preset"){
+            ForEach(PresetFormat.allCases,id:\.self){format in
+                Button(format.rawValue+"…"){m.exportPreset(format)}
+            }
+        }
+    }
+}
+
+struct StatusControls:View {
+    @ObservedObject var m:Model
+    @Environment(\.openWindow) var openWindow
+    func showEditor(){
+        NSApp.activate(ignoringOtherApps:true)
+        openWindow(id:"editor")
+    }
+    var body:some View {
+        Button("Show Contour"){showEditor()}
+        Text(m.device+" · "+String(format:"%.1f kHz",m.rate/1000))
+        Text(m.slotName+" · "+m.profile.name)
+        if !m.message.isEmpty {Button("View Contour message…"){showEditor()}}
+        Divider()
+        Toggle("Live EQ",isOn:Binding(get:{m.live},set:{_ in m.toggle()}))
+        Toggle("Matched bypass",isOn:Binding(get:{m.bypassed},set:{_ in m.toggleBypass()}))
+        Button("Switch to "+m.otherName){m.switchSlot()}.disabled(m.editingFit)
+        if m.soloID != nil {Button("End solo"){m.solo(nil)}}
+        Button("Headphone presets…"){showEditor();m.openLibrary()}
+        Menu("Presets"){
+            ForEach(m.presets,id:\.name){p in
+                Button(p.name){m.choose(p)}
+            }
+        }
+        OutputMenu(m:m)
+        Divider()
+        FileActions(m:m)
+        LoginControl(m:m)
+        ShortcutMenu(m:m)
+        Divider()
+        Button("Quit Contour"){NSApp.terminate(nil)}
+    }
+}
+
+struct UtilityCommands:Commands {
+    @ObservedObject var m:Model
+    @Environment(\.openWindow) var openWindow
+    var body:some Commands {
+        CommandGroup(after:.newItem){
+            FileActions(m:m)
+            Button("Export Equalizer APO…"){m.exportPreset(.apo)}.keyboardShortcut("e",modifiers:[.command,.shift])
+        }
+        CommandMenu("Audio"){
+            Button("Headphone presets…"){openWindow(id:"editor");m.openLibrary()}.keyboardShortcut("h",modifiers:[.command,.shift])
+            Button("Show Contour"){openWindow(id:"editor")}.keyboardShortcut("1")
+            Divider()
+            Button(m.live ? "Stop Live EQ":"Start Live EQ"){m.toggle()}.keyboardShortcut("l",modifiers:[.command,.shift])
+            Button(m.bypassed ? "Return to EQ":"Matched bypass"){m.toggleBypass()}.keyboardShortcut("b",modifiers:[.command,.shift])
+            Button("Switch A/B"){m.switchSlot()}.disabled(m.editingFit).keyboardShortcut("x",modifiers:[.command,.shift])
+            Button(m.showSpectrum ? "Hide spectrum":"Show spectrum"){m.showSpectrum.toggle()}.keyboardShortcut("s",modifiers:[.command,.option])
+            Divider()
+            OutputMenu(m:m)
+            LoginControl(m:m)
+            ShortcutMenu(m:m)
+        }
+    }
+}
+
+// Only these explicit chords are registered. No keyboard event monitor.
+
+final class AudioHotkeys {
+    private var handler:EventHandlerRef?
+    private var keys=[EventHotKeyRef]()
+    private weak var model:Model?
+    private func perform(_ index:UInt32){
+        guard let m=model,!m.editingFit,!m.naming,NSApp.modalWindow==nil else {return}
+        switch index {
+        case 1:m.toggle()
+        case 2:m.toggleBypass()
+        case 3:m.switchSlot()
+        default:break
+        }
+    }
+    func stop(){
+        for key in keys {UnregisterEventHotKey(key)}
+        keys.removeAll()
+        if let handler {RemoveEventHandler(handler)}
+        handler=nil
+    }
+    deinit {stop()}
+    func start(_ m:Model)->Bool {
+        stop()
+        model=m
+        var type=EventTypeSpec(eventClass:OSType(kEventClassKeyboard),eventKind:UInt32(kEventHotKeyPressed))
+        let result=InstallEventHandler(GetApplicationEventTarget(),{_,event,context in
+            guard let context,let event else {return OSStatus(eventNotHandledErr)}
+            var key=EventHotKeyID()
+            let status=GetEventParameter(event,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),nil,MemoryLayout<EventHotKeyID>.size,nil,&key)
+            guard status==noErr,key.signature==0x43544551 else {return OSStatus(eventNotHandledErr)}
+            Unmanaged<AudioHotkeys>.fromOpaque(context).takeUnretainedValue().perform(key.id)
+            return noErr
+        },1,&type,Unmanaged.passUnretained(self).toOpaque(),&handler)
+        guard result==noErr else {return false}
+        for (i,code) in [kVK_ANSI_L,kVK_ANSI_B,kVK_ANSI_X].enumerated(){
+            var key:EventHotKeyRef?
+            let id=EventHotKeyID(signature:0x43544551,id:UInt32(i+1))
+            let result=RegisterEventHotKey(UInt32(code),UInt32(controlKey|optionKey|cmdKey),id,GetApplicationEventTarget(),0,&key)
+            guard result==noErr,let key else {stop();return false}
+            keys.append(key)
+        }
+        return true
+    }
+}
+
+extension Model {
+    func setGlobalKeys(_ enabled:Bool){
+        if enabled && !hotkeys.start(self) {
+            message="A global shortcut is unavailable. Contour’s app shortcuts still work."
+            globalKeys=false
+        } else {
+            if !enabled {hotkeys.stop()}
+            globalKeys=enabled
+        }
+        save("globalAudioKeys",globalKeys)
+    }
+}
+
+struct ShortcutMenu:View {
+    @ObservedObject var m:Model
+    var body:some View {
+        Menu("Global shortcuts"){
+            Toggle("Enable global shortcuts",isOn:Binding(get:{m.globalKeys},set:m.setGlobalKeys))
+            Divider()
+            Text("Live EQ    ⌃⌥⌘L")
+            Text("Matched bypass    ⌃⌥⌘B")
+            Text("Switch A/B    ⌃⌥⌘X")
+        }
+    }
+}

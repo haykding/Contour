@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIconFile</key><string>Contour.icns</string>
+<key>CFBundleName</key><string>Contour</string>
+<key>CFBundleExecutable</key><string>Contour</string>
+<key>CFBundleIdentifier</key><string>local.haykding.Contour</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>NSAudioCaptureUsageDescription</key><string>Contour needs system audio access to equalize playback on your headphones. Audio is processed locally and never saved.</string>
+</dict></plist>

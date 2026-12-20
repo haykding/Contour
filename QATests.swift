@@ -1,0 +1,571 @@
+#if QA
+import SwiftUI
+import AppKit
+
+// Report test failures as ordinary nonzero exits, never macOS crash dialogs.
+private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
+    guard condition() else {
+        fputs("QA failed at QATests.swift line \(line)\n",stderr)
+        settings.removePersistentDomain(forName:qaDomain)
+        exit(1)
+    }
+}
+
+@MainActor func runQA() {
+    defer { settings.removePersistentDomain(forName:qaDomain) }
+    let format=EQNumberFormat()
+    for value in ["-2.5","−2,5"," -2,50 "] {
+        checkQA((try? format.parse(value)) == -2.5)
+    }
+    for invalid in ["NaN","inf","-","3,4.5","2dB","1e6",""] {
+        checkQA((try? format.parse(invalid)) == nil)
+    }
+    let m = Model()
+    var editorChanges=0, meterChanges=0
+    let editorObserver=m.objectWillChange.sink {editorChanges+=1}
+    let meterObserver=m.peakMeter.objectWillChange.sink {meterChanges+=1}
+    let peak=m.peakMeter
+    peak.update(0.5,visible:true)
+    peak.update(0.501,visible:true)
+    checkQA(peak.percent==50 && meterChanges==1)
+    peak.update(0.9999,visible:true)
+    checkQA(peak.percent==99)
+    peak.update(1.2,visible:true)
+    checkQA(peak.percent==100)
+    peak.update(0,visible:true)
+    checkQA(peak.percent==90)
+    peak.update(1,visible:false)
+    checkQA(meterChanges==4)
+    peak.update(0,visible:true)
+    checkQA(peak.percent==0 && editorChanges==0 && meterChanges==5)
+    editorObserver.cancel();meterObserver.cancel()
+    print("PASS: meter isolation, deduplication, clipping, decay and occlusion.")
+    func benchmark(_ m:Model) {
+        let view=NSHostingView(rootView:Editor(m:m).frame(width:930,height:870))
+        let window=NSWindow(contentRect:NSRect(x:0,y:0,width:930,height:870),styleMask:[.borderless],backing:.buffered,defer:false)
+        window.contentView=view
+        view.layoutSubtreeIfNeeded()
+        func trial(_ label:String,_ change:(Double)->Void){
+            var model=[Double](),ui=[Double]()
+            for i in 0..<36 {
+                autoreleasepool {
+                    let t=CFAbsoluteTimeGetCurrent()
+                    change(Double(i))
+                    let u=CFAbsoluteTimeGetCurrent()
+                    view.layoutSubtreeIfNeeded()
+                    window.displayIfNeeded()
+                    if i>3 {
+                        model.append((u-t)*1000)
+                        ui.append((CFAbsoluteTimeGetCurrent()-t)*1000)
+                    }
+                }
+            }
+            print(label,"model avg ms",model.reduce(0,+)/32,"with layout avg ms",ui.reduce(0,+)/32,"p95",ui.sorted()[30])
+        }
+        let before=m.plotRevision,base=m.baseRevision
+        trial("strength"){m.draft.strength=$0}
+        checkQA(m.plotRevision==before && m.pending)
+        m.toneEditing(true)
+        trial("bass"){m.profile.toneSettings.bass=$0/10}
+        trial("mid"){m.profile.toneSettings.mid = -$0/10}
+        m.showFilters=true
+        trial("treble + filters"){m.profile.toneSettings.treble=$0/10}
+        m.toneEditing(false)
+        checkQA(m.baseRevision==base && m.plotRevision>before)
+        view.layoutSubtreeIfNeeded()
+        let image=view.bitmapImageRepForCachingDisplay(in:view.bounds)!
+        view.cacheDisplay(in:view.bounds,to:image)
+        try! image.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/qa-after-drag.png"))
+    }
+    if CommandLine.arguments.contains("--bench") {
+        m.switchFlat()
+        benchmark(m)
+        return
+    }
+    func snapshot(_ name:String,_ width:CGFloat,_ height:CGFloat) {
+        let savedDevice=m.device
+        m.device="Headphones"
+        defer { m.device=savedDevice }
+        let view=NSHostingView(rootView:Editor(m:m).frame(width:width,height:height))
+        let window=NSWindow(contentRect:NSRect(x:0,y:0,width:width,height:height),styleMask:[.borderless],backing:.buffered,defer:false)
+        window.contentView=view
+        view.layoutSubtreeIfNeeded()
+        if name.hasPrefix("visual-"){
+            func inject(_ v:NSView){
+                if let surface=v as? HoverSurface {surface.cursorPoint=CGPoint(x:width*0.43,y:surface.bounds.height*0.48)}
+                if let trace=v as? SpectrumView.Trace {
+                    trace.wantsLayer=true
+                    trace.bins=trace.bins.indices.map{Float(-44+16*sin(Double($0)*0.1))}
+                    trace.drawBins()
+                }
+                for child in v.subviews {inject(child)}
+            }
+            inject(view)
+        }
+        let image=view.bitmapImageRepForCachingDisplay(in:view.bounds)!
+        view.cacheDisplay(in:view.bounds,to:image)
+        let url=URL(fileURLWithPath:".build/qa-\(name).png")
+        try! image.representation(using:.png,properties:[:])!.write(to:url)
+    }
+    checkQA(!m.live && m.profile == .hd && !m.dirty)
+    m.rate=44100
+    m.refreshFit()
+    m.choose(.hd)
+    checkQA(m.preamp == -6.4 && m.profile.bands.count==10)
+    snapshot("default",930,870)
+    m.switchFlat()
+    checkQA(m.showPrediction && !m.showFilters && m.draft.limit==6 && m.preamp >= -6)
+    snapshot("flat",930,870)
+    let normal=m.profile
+    m.profile.toneSettings.bass=4
+    let unsoloed=m.profile
+    let priorCurve=m.eqAt(64)
+    let isolated=m.profile.bands[0]
+    m.solo(isolated.id)
+    checkQA(m.profile==unsoloed && m.shapes.count==1 && m.soloIndex==0)
+    for f in [25.0,100,1200,6000] {
+        let expected=response(isolated.filter(m.rate),f,m.rate)
+        checkQA(abs(m.eqAt(f).0-expected)<1e-8)
+    }
+    m.zoom=6
+    let scale=PlotScale(size:CGSize(width:900,height:300),axis:m.plotAxis,top:24000)
+    checkQA(scale.db(18)==6 && scale.db(270) == -6 && scale.frequency(44)==10)
+    checkQA(abs(scale.frequency(456)-sqrt(240000))<1e-8)
+    m.showSpectrum=true;m.live=true
+    snapshot("visual-compact",845,695)
+    m.expanded=true
+    snapshot("visual-expanded",1280,800)
+    m.expanded=false
+    m.solo(nil)
+    checkQA(m.profile==unsoloed && abs(m.eqAt(64).0-priorCurve.0)<1e-8)
+    m.solo(isolated.id)
+    m.toggleBypass()
+    checkQA(m.soloID==nil && m.bypassed)
+    m.solo(isolated.id)
+    checkQA(!m.bypassed)
+    m.profile.bands[0].enabled=false
+    checkQA(m.soloID==nil)
+    m.live=false;m.zoom=0;m.showSpectrum=false
+    m.choose(normal)
+    print("PASS: solo, tone restoration, bypass, disabled filters, plot zoom and hover coordinates.")
+
+    snapshot("ab-small",845,695)
+    // B clones the active settings once, then keeps independent edits.
+    let initial=m.profile, originalPrevious=m.previous
+    checkQA(!m.usingB && !m.bypassed && m.other==nil)
+    m.switchSlot()
+    checkQA(m.usingB && m.profile==initial)
+    m.profile.toneSettings.bass=4
+    m.draft.strength=60
+    m.previous = .flat
+    let alternative=m.profile
+    m.toggleBypass()
+    checkQA(m.bypassed && m.dryGain<0 && m.profile==alternative)
+    snapshot("bypass",845,695)
+    m.live=true
+    m.peakMeter.showMatch(MatchReading(dryLUFS:-18,wetLUFS:-24,gainDB:-6,mode:2))
+    checkQA(m.peakMeter.matchText.contains("LUFS match"))
+    snapshot("lufs",845,695)
+    m.live=false
+    m.switchSlot()
+    checkQA(!m.bypassed && !m.usingB && m.profile==initial && !m.pending && m.previous==originalPrevious)
+    m.switchSlot()
+    checkQA(m.profile==alternative && m.pending && m.draft.strength==60 && m.previous == .flat)
+    m.switchSlot()
+    let reloadedSlots=Model()
+    checkQA(!reloadedSlots.bypassed && !reloadedSlots.usingB && reloadedSlots.other?.profile==alternative)
+    reloadedSlots.switchSlot()
+    checkQA(reloadedSlots.usingB && reloadedSlots.profile==alternative)
+    reloadedSlots.switchSlot()
+    m.copyToOther()
+    checkQA(m.other?.profile==initial)
+    m.update()
+    checkQA(abs(matchedDryGain([(0,0)],preamp:-6)+6)<1e-10)
+    checkQA(abs(matchedDryGain([(6,6)],preamp:-8)+2)<1e-10)
+    checkQA(matchedDryGain([(6,6)],preamp:1)==0)
+    checkQA(abs(matchedDryGain([(0,-100)],preamp:0)+3.01029995664)<1e-8)
+    print("PASS: A/B, drafts, previous presets, persistence, bypass and stereo power matching.")
+    let oldConfig=Data(#"{"strength":100,"target":"Flat","limit":6,"custom":[0,0,0,0,0]}"#.utf8)
+    checkQA((try? JSONDecoder().decode(Correction.self,from:oldConfig))==Correction())
+    let clean=m.profile
+    m.openAdvanced()
+    m.fitDraft.tuning=FitMode.natural.defaults
+    m.editingFit=false
+    checkQA(m.profile==clean && !m.pending)
+    let advancedPanel=AdvancedFitEditor(edit:m.fitDraft,strength:100,rate:m.rate,cancel:{},apply:{})
+    let host=NSHostingView(rootView:advancedPanel)
+    let panelWindow=NSWindow(contentRect:CGRect(origin:.zero,size:host.fittingSize),styleMask:[.borderless],backing:.buffered,defer:false)
+    panelWindow.contentView=host
+    host.layoutSubtreeIfNeeded()
+    let preview=host.bitmapImageRepForCachingDisplay(in:host.bounds)!
+    host.cacheDisplay(in:host.bounds,to:preview)
+    try! preview.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/qa-advanced.png"))
+    for mode in FitMode.allCases {
+        let option=mode.defaults
+        checkQA(option.preset==mode)
+        m.openAdvanced()
+        m.fitDraft.tuning=option
+        m.applyAdvanced()
+        checkQA(m.profile.correction?.options==option && !m.pending)
+        if mode == .precise {checkQA(m.profile==clean)}
+        if mode == .conservative {snapshot("conservative",845,695)}
+        let data=try! JSONEncoder().encode(m.profile)
+        checkQA((try? JSONDecoder().decode(Profile.self,from:data))==m.profile)
+        let high=m.curves.indices.filter{m.frequencies[$0]>15000}.map{abs(m.curves[$0].0)}.max()!
+        print("Advanced",mode.rawValue,m.profile.bands.count,"bands, max correction above 15 kHz",high)
+        if mode != .precise {checkQA(high<0.5)}
+        for rate in [32000.0,44100,96000] {
+            let fit=Profile.fitted(rate,m.applied)
+            checkQA(!fit.bands.isEmpty && fit.bands.allSatisfy{$0.hz>=option.low && $0.hz<=min(rate*0.499,option.high)})
+            let filters=fit.bands.map{$0.filter(rate)}
+            for i in 0...4096 {
+                let db=filters.reduce(0.0){$0+response($1,rate*Double(i)/8192,rate)}
+                checkQA(db.isFinite && db<=6.00001)
+            }
+        }
+    }
+    let restricted=FitOptions(low:200,high:4000,smoothing:.sixth,weights:[100,80,50,30,10,0])
+    checkQA(restricted.amount(100)==0 && restricted.amount(600)==0.5 && restricted.amount(4100)==0)
+    checkQA(abs(restricted.amount(sqrt(600*2500))-0.4)<1e-9)
+    checkQA(restricted.measurement() != FitOptions().measurement())
+    m.fitDraft.tuning=restricted
+    m.applyAdvanced()
+    checkQA(!m.profile.bands.isEmpty && m.profile.bands.allSatisfy{$0.hz>=200 && $0.hz<=4000})
+    m.switchSlot()
+    checkQA(m.profile==clean)
+    m.switchSlot()
+    checkQA(m.applied.advanced==restricted)
+    m.fitDraft.tuning=FitOptions(weights:Array(repeating:0,count:6))
+    m.applyAdvanced()
+    checkQA(m.profile.bands.isEmpty)
+    m.fitDraft.tuning=FitOptions()
+    m.applyAdvanced()
+    print("PASS: Advanced modes, range, smoothing, anchor strength, limits, old presets and A/B.")
+    func verifyLimits(_ config:Correction,_ rate:Double) {
+        let result=Profile.fitted(rate,config)
+        let filters=result.bands.map{$0.filter(rate)}
+        var low=0.0,high=0.0
+        for i in 0...16384 {
+            let hz=rate*Double(i)/32768
+            let gain=filters.reduce(0.0){$0+response($1,hz,rate)}
+            checkQA(gain.isFinite)
+            low=min(low,gain)
+            high=max(high,gain)
+        }
+        let cut=config.cutLimit!
+        checkQA(low >= -cut-0.00001 && high<=config.limit+0.00001)
+        if cut==0 && config.limit==0 {checkQA(filters.isEmpty)}
+        else if config.target == .flat {
+            if cut>0 {checkQA(low < -0.1)}
+            if config.limit>0 {checkQA(high>0.1)}
+        }
+    }
+    for rate in [32000.0,44100,48000,96000] {
+        for (boost,cut) in [(0.0,0.0),(0,2),(4,0),(2.5,1.5),(6,10),(15,0.5)] {
+            verifyLimits(Correction(limit:boost,cutLimit:cut),rate)
+        }
+        for mode in FitMode.allCases {
+            verifyLimits(Correction(target:.harman,limit:3,advanced:mode.defaults,cutLimit:2),rate)
+        }
+        print("Independent boost and cut limits PASS",rate)
+    }
+    m.draft=Correction(target:.custom,limit:12.5,advanced:FitMode.conservative.defaults,cutLimit:10.5)
+    checkQA(m.pending && m.profile==clean)
+    snapshot("limit-small",845,695)
+    let limits=CorrectionLimits(draft:.constant(m.draft),done:{}).background(panel)
+    let limitsHost=NSHostingView(rootView:limits)
+    let limitsWindow=NSWindow(contentRect:CGRect(origin:.zero,size:limitsHost.fittingSize),styleMask:[.borderless],backing:.buffered,defer:false)
+    limitsWindow.contentView=limitsHost
+    limitsHost.layoutSubtreeIfNeeded()
+    let limitsImage=limitsHost.bitmapImageRepForCachingDisplay(in:limitsHost.bounds)!
+    limitsHost.cacheDisplay(in:limitsHost.bounds,to:limitsImage)
+    try! limitsImage.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/qa-limits.png"))
+    m.applyCorrection()
+    let limited=m.profile
+    checkQA(limited.correction?.cutLimit==10.5 && !m.pending)
+    let encodedLimits=try! JSONEncoder().encode(limited)
+    checkQA((try? JSONDecoder().decode(Profile.self,from:encodedLimits))==limited)
+    m.switchSlot()
+    checkQA(m.draft.cutLimit==nil)
+    m.switchSlot()
+    checkQA(m.draft.cutLimit==10.5 && m.draft.limit==12.5 && m.profile==limited)
+    for target in TargetCurve.allCases {
+        for cap in [0.0,3,6,15] {
+            m.draft=Correction(target:target,strength:cap==3 ? 55:100,limit:cap,custom:[3,1,0,3,-4])
+            m.applyCorrection()
+            let bank=m.profile.bands.map{$0.filter(m.rate)}
+            var peak=0.0,err=0.0
+            for i in 0...16384 {
+                let hz=Double(i)*m.rate/32768
+                peak=max(peak,bank.reduce(0.0){$0+response($1,hz,m.rate)})
+            }
+            for (i,sample) in HDMeasurement.samples.enumerated(){
+                let expected=min(cap,(m.targetValues[i]-sample.1)*m.applied.strength/100)
+                err+=pow(m.prediction[i].0-sample.1-expected,2)
+            }
+            print(target.rawValue,cap,"peak",peak,"fit error",sqrt(err/695))
+            checkQA(peak<=cap+0.00001 && m.preamp >= -cap-0.1 && m.applied==m.draft)
+            if target == .harman && cap==6 {snapshot("harman",930,870)}
+            if target == .custom && cap==3 {snapshot("custom",845,695)}
+        }
+    }
+    for sr in [32000.0,48000,96000] {
+        for target in TargetCurve.allCases {
+            let config=Correction(target:target,strength:85,limit:6,custom:[5,-1,1,2,-3])
+            let bank=Profile.fitted(sr,config).bands.map{$0.filter(sr)}
+            checkQA(!bank.isEmpty)
+            for i in 0...16384 {
+                let hz=Double(i)*sr/32768
+                checkQA(bank.reduce(0.0){$0+response($1,hz,sr)} <= config.limit+0.00001)
+            }
+        }
+        print("Boost ceiling PASS",sr)
+    }
+    m.profile.toneSettings=Tone(bass:2,mid:1,treble:2)
+    m.draft.strength=0
+    m.applyCorrection()
+    checkQA(m.profile.bands.isEmpty && m.profile.processingBands.count==3 && m.profile.auto)
+    m.profile.tone=nil
+    checkQA(m.curves.allSatisfy{$0.0==0 && $0.1==0})
+    m.draft=Correction(target:.warm,strength:65,limit:4)
+    snapshot("pending",930,870)
+    m.applyCorrection()
+    let warm=m.profile
+    m.savePreset("Warm test")
+    m.choose(.hd)
+    m.choose(m.saved[0])
+    checkQA(m.draft==warm.correction && m.profile.bands==warm.bands)
+    m.saved.removeAll()
+    m.choose(.hd)
+    m.switchFlat()
+    m.draft = .legacy
+    m.applyCorrection()
+    checkQA(m.rms<0.2)
+    let reference=m.prediction
+    m.profile.toneSettings=Tone(bass:4,mid:-3,midHz:1200,treble:2)
+    checkQA(m.prediction.first!.0-reference.first!.0>3.9 && m.preamp <= -14.6)
+    m.profile.toneSettings.bypass=true
+    checkQA(zip(m.prediction,reference).allSatisfy{$0.0.0==$0.1.0 && $0.0.1==$0.1.1})
+    m.profile.toneSettings.bypass=false
+    m.savePreset(" Flat ")
+    checkQA(m.saved.isEmpty)
+    m.savePreset(" QA ")
+    checkQA(m.saved.count==1 && !m.dirty && m.profile.name=="QA")
+    m.profile.toneSettings.mid=2
+    m.savePreset("QA")
+    checkQA(m.saved.count==1 && m.saved[0].toneSettings.mid==2)
+    let restored=Model()
+    checkQA(restored.profile.toneSettings==m.profile.toneSettings && restored.saved.count==1)
+    m.rate=48000
+    m.refreshFit()
+    checkQA(m.profile.bands==m.fitted.bands && m.profile.toneSettings.mid==2 && !m.dirty)
+    m.profile.bands[0].gain = -1
+    m.rate=96000
+    m.refreshFit()
+    checkQA(m.profile.bands[0].gain == -1 && m.dirty)
+    m.choose(m.saved[0])
+    m.switchFlat()
+    m.switchFlat()
+    checkQA(m.profile==m.saved[0])
+    m.saved.removeAll()
+    checkQA(load("saved",[Profile]()).isEmpty)
+    m.choose(.flat)
+    m.profile.bands=[]
+    checkQA(m.curves.allSatisfy{$0.0==0 && $0.1==0})
+    m.add(1000,6)
+    m.profile.bands[0].channel=1
+    checkQA(m.preamp == -6 && m.curves.allSatisfy{$0.1==0})
+    m.profile.bands[0].enabled=false
+    checkQA(m.preamp==0 && m.curves.allSatisfy{$0.0==0})
+    m.profile.bands[0].enabled=true
+    m.profile.bands[0].kind=1
+    checkQA(m.curves.map{$0.0}.min()! < -100)
+    m.profile.bands[0].kind=0
+    m.profile.auto=false
+    m.profile.trim=0
+    m.showPrediction=true
+    checkQA(m.excess>5.99 && m.recommendedTrim == -6)
+    snapshot("compact",845,695)
+    m.profile.auto=true
+    for i in 0..<35 {m.add(Double(100+i*300),0.5)}
+    m.profile.toneSettings=Tone(bass:4,mid:3,treble:2)
+    checkQA(m.profile.processingBands.count==35 && m.profile.bands.count==32)
+    let start=Date()
+    for i in 0..<50 {m.profile.toneSettings.mid=Double(i)/10}
+    print("35-filter average update (ms)",Date().timeIntervalSince(start)*20)
+    checkQA(m.curves.allSatisfy{max($0.0,$0.1)+m.preamp<0.0001})
+    snapshot("full",1120,940)
+    // Compare cached results with direct filter evaluation on both grids.
+    func checkResponses(){
+        let filters=m.profile.processingBands.filter{$0.enabled}.map{$0.filter(m.rate)}
+        func verify(_ hz:Double,_ raw:Double,_ pair:(Double,Double)){
+            var left=raw,right=raw
+            for f in filters {
+                let gain=response(f,hz,m.rate)
+                if f.channel != 2 {left+=gain}
+                if f.channel != 1 {right+=gain}
+            }
+            checkQA(abs(left-pair.0)<1e-9 && abs(right-pair.1)<1e-9)
+        }
+        for (hz,pair) in zip(m.frequencies,m.curves){verify(hz,0,pair)}
+        for (sample,pair) in zip(HDMeasurement.samples,m.prediction){verify(sample.0,sample.1,pair)}
+    }
+    checkResponses()
+    m.profile.toneSettings.midHz=2480
+    checkResponses()
+    m.profile.bands[3].channel=2
+    m.profile.bands[2].enabled=false
+    m.profile.bands[1].hz=137
+    checkResponses()
+    m.profile.toneSettings.bypass=true
+    checkResponses()
+    m.rate=44100
+    m.update()
+    checkResponses()
+    m.profile.toneSettings.bypass=false
+    let prior=Profile.working
+    m.toneEditing(true)
+    for i in 1...37 {m.profile.toneSettings.treble=Double(i)/10}
+    checkQA(Profile.working==prior)
+    m.toneEditing(false)
+    checkQA(Profile.working==m.profile && Profile.working.toneSettings.treble==3.7)
+    m.toneEditing(true)
+    m.profile.toneSettings.bass=1.2
+    m.flushWorking()
+    checkQA(Profile.working==m.profile)
+    m.toneEditing(false)
+    print("PASS: cached responses, slider release save and exit flush.")
+    m.device="External Headphones (eqMac)"
+    m.route=outputID()
+    m.rate=max(32000,outputRate())
+    m.toggle()
+    checkQA(!m.live && m.message.contains("eqMac"))
+    m.live=true
+    m.started=Date().addingTimeInterval(-5)
+    m.tick()
+    checkQA(!m.live && m.message.contains("stereo stream"))
+    m.showFilters=false;m.showPrediction=false;m.showTarget=false;m.showSum=false;m.showMeasured=true
+    let measured=m.plotAxis
+    checkQA(HDMeasurement.samples.allSatisfy{$0.1>measured.lower && $0.1<measured.upper})
+    m.showMeasured=false
+    let quiet=m.plotAxis
+    checkQA(quiet.lower>measured.lower && quiet.upper<measured.upper)
+    m.profile=Profile(name:"Axis",bands:[Band(hz:1000,gain:22),Band(hz:1000,gain:20)])
+    m.showSum=true
+    let boosted=m.plotAxis
+    checkQA(boosted.upper>42 && boosted.lower > -10 && boosted.ticks.count<=9)
+    checkQA(abs(boosted.gain(boosted.position(22))-22)<1e-9)
+    m.dragAxis=boosted
+    m.showSum=false;m.showFilters=true
+    m.profile.bands[0].kind=1
+    checkQA(m.plotAxis==boosted)
+    m.dragAxis=nil
+    let notch=m.plotAxis
+    checkQA(notch.lower < m.shapes[0]!.min()! && notch.upper>20)
+    print("PASS: visible curve bounds, asymmetric ticks, notch depth and drag scale.")
+    do {
+        for format in PresetFormat.allCases {
+            let text=try PresetFile.encode(.hd,preamp:-6.4,rate:44100,format:format)
+            let read=try PresetFile.parse(text,name:"Imported",rate:44100)
+            if format == .graphic {
+                checkQA(read.approximate && !read.profile.bands.isEmpty)
+                let original=Profile.hd.bands.map{$0.filter(44100)}
+                let fitted=read.profile.bands.map{$0.filter(44100)}
+                var mse=0.0
+                for (hz,_) in HDMeasurement.samples {
+                    let a=original.reduce(-6.4){$0+response($1,hz,44100)}
+                    let b=fitted.reduce(read.profile.trim){$0+response($1,hz,44100)}
+                    mse+=pow(a-b,2)
+                }
+                print("GraphicEQ round-trip RMS",sqrt(mse/695))
+                checkQA(sqrt(mse/695)<1)
+            } else {checkQA(read.profile.bands==Profile.hd.bands && read.profile.trim == -6.4)}
+        }
+        let sample="# Comment\r\nPreamp: -4,5 dB\r\nChannel: L\r\nFilter: ON NO Fc 700 Hz Q 9\r\nChannel: R\r\nFilter 2: OFF PK Fc 500 Hz Gain 1 dB Q 2"
+        let split=try PresetFile.parse(sample,name:"Split",rate:48000).profile
+        checkQA(split.bands[0].channel==1 && split.bands[1].channel==2 && !split.bands[1].enabled && split.trim == -4.5)
+        let encoded=try PresetFile.encode(split,preamp:-4.5,rate:48000,format:.apo)
+        let reopened=try PresetFile.parse(encoded,name:"Split",rate:48000)
+        checkQA(split==reopened.profile)
+        checkQA((try? PresetFile.encode(split,preamp:-4.5,rate:48000,format:.autoEQ))==nil)
+        var full=Profile(name:"Full",bands:(0..<32).map{Band(hz:100+Double($0)*100,gain:1,q:1)})
+        full.toneSettings=Tone(bass:2,mid:1,midHz:850,treble:3)
+        let all=try PresetFile.encode(full,preamp:-10,rate:44100,format:.apo)
+        let reimport=try PresetFile.parse(all,name:"Full",rate:44100)
+        checkQA(reimport.profile.processingBands==full.processingBands)
+        for invalid in ["# Empty","Include: file.txt","Preamp: nan dB","Filter 1: ON PK Fc 0 Hz Gain 10 dB Q 1","GraphicEQ: 100 0; 80 2","Channel: L\nPreamp: 3 dB","Filter: ON LP Fc 200 Hz"] {
+            checkQA((try? PresetFile.parse(invalid,name:"bad",rate:44100))==nil)
+        }
+        print("PASS: APO, AutoEq, GraphicEQ, channels, disabled filters, tone and malformed files.")
+    } catch {print(error);checkQA(false)}
+    m.deviceUID="test-A";m.assign(.hd)
+    m.deviceUID="test-B";m.assign(.flat)
+    let links=load("outputPresets",[String:OutputPreset]())
+    checkQA(links.count==2 && links["test-B"]?.profile == .flat)
+    checkQA(m.recallDevice("test-A") && m.profile == .hd)
+    checkQA(m.recallDevice("test-B") && m.profile == .flat)
+    m.assign(nil)
+    checkQA(!m.recallDevice("test-B") && !m.recallDevice("") && m.profile == .flat)
+    checkQA(m.importedName(Profile.hd.name) != Profile.hd.name)
+    print("PASS: output assignments, persistence, removal and duplicate names.")
+    checkQA(Headphones.entries.count==8850 && Headphones.brands.count==660)
+    checkQA(Set(Headphones.entries.map{$0.model}).count==6033)
+    var rawCount=0
+    for entry in Headphones.entries {
+        checkQA(entry.parts.count==3 && entry.params.count==40 && (-48...0).contains(entry.preamp))
+        for band in entry.profile.bands {
+            checkQA([0,2,3].contains(band.kind) && (10...24000).contains(band.hz) && (-24...24).contains(band.gain) && (0.1...30).contains(band.q))
+        }
+        let samples=Headphones.samples(entry.id)
+        if entry.offset != nil {
+            checkQA(samples.count==695 && samples.allSatisfy{$0.1.isFinite})
+            rawCount+=1
+        } else {checkQA(samples.isEmpty)}
+    }
+    checkQA(rawCount==6814)
+    let search=LibrarySearch(selected:nil)
+    search.query="wh1000xm5"
+    checkQA(search.matches.count==3)
+    guard let sony=Headphones.item(search.selection) else {checkQA(false);return}
+    checkQA(sony.model=="Sony WH-1000XM5")
+    let browser=LibraryBrowser(search:search,close:{},apply:{_ in})
+    let browserHost=NSHostingView(rootView:browser)
+    let browserWindow=NSWindow(contentRect:CGRect(origin:.zero,size:browserHost.fittingSize),styleMask:[.borderless],backing:.buffered,defer:false)
+    browserWindow.contentView=browserHost
+    browserHost.layoutSubtreeIfNeeded()
+    let browserImage=browserHost.bitmapImageRepForCachingDisplay(in:browserHost.bounds)!
+    browserHost.cacheDisplay(in:browserHost.bounds,to:browserImage)
+    try! browserImage.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/qa-headphones.png"))
+    m.rate=44100;m.choose(sony.profile)
+    checkQA(!m.dirty && m.samples.count==695 && m.samples[0].1 != HDMeasurement.samples[0].1)
+    checkQA(abs(m.prediction[0].0-m.samples[0].1-m.eqAt(20).0)<0.00001)
+    m.switchFlat()
+    checkQA(m.isFlat && m.profile.headphoneID==sony.id && !m.profile.bands.isEmpty)
+    let fit=m.profile
+    snapshot("sony",845,695)
+    m.deviceUID="Sony test";m.assign(fit)
+    m.copyToOther()
+    search.query="apple airpods pro"
+    guard let noRaw=search.matches.first(where:{$0.offset==nil}) else {checkQA(false);return}
+    m.choose(noRaw.profile);m.switchFlat()
+    checkQA(m.samples.isEmpty && m.prediction.isEmpty && m.profile==noRaw.profile)
+    snapshot("eqonly",845,695)
+    m.switchSlot()
+    checkQA(m.profile==fit && m.samples.count==695)
+    m.switchFlat()
+    checkQA(m.profile==sony.profile)
+    search.measuredOnly=true
+    checkQA(!search.matches.isEmpty && search.matches.allSatisfy{$0.offset != nil})
+    search.brand="Sony"
+    checkQA(search.matches.isEmpty && search.selection==nil)
+    search.query=""
+    checkQA(!search.matches.isEmpty && search.matches.allSatisfy{$0.brand=="Sony"})
+    m.choose(.hd)
+    checkQA(m.samples.map{$0.1}==HDMeasurement.samples.map{$0.1})
+    checkQA(m.recallDevice("Sony test") && m.profile==fit)
+    m.rate=48000
+    checkQA(m.adapted(fit).headphoneID==sony.id && m.adapted(fit).fitRate==48000)
+    print("PASS: 8850 AutoEq profiles, 660 brands, 6814 measurements, search, EQ-only, A/B, rate and device recall.")
+    print("PASS: isolated defaults, presets, rate changes, tone, prediction, channels, notches, headroom, band limit, stalled audio, eqMac guard and UI renders.")
+}
+#endif

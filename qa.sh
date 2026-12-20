@@ -1,0 +1,15 @@
+#!/bin/zsh
+set -eu
+cd "$(dirname "$0")"
+export MACOSX_DEPLOYMENT_TARGET=14.4
+mkdir -p .build/QA.app/Contents/{Resources,MacOS}
+cp Assets/{Contour.icns,HD660S2.csv,Harman2018.csv,Headphones.json,Responses.bin,AutoEq-LICENSE.txt} .build/QA.app/Contents/Resources/
+cp Info.plist .build/QA.app/Contents/
+plutil -replace CFBundleIdentifier -string local.contour.offlineqa .build/QA.app/Contents/Info.plist
+plutil -replace CFBundleName -string "Contour Offline QA" .build/QA.app/Contents/Info.plist
+clang++ -std=c++17 -O2 -Wall -Wextra -fobjc-arc -c Audio.mm -o .build/qa.o
+swiftc -target "$(uname -m)-apple-macosx${MACOSX_DEPLOYMENT_TARGET}" -g -O -D QA -parse-as-library -import-objc-header Audio.h Contour.swift Visualization.swift PresetIO.swift Utility.swift Headphones.swift QATests.swift .build/qa.o -framework Accelerate -framework CoreAudio -lc++ -o .build/QA.app/Contents/MacOS/Contour
+.build/QA.app/Contents/MacOS/Contour --qa
+.build/QA.app/Contents/MacOS/Contour --qa --bench
+clang++ -std=c++17 -fobjc-arc -fsanitize=address,undefined -fno-sanitize-recover=all -O1 RenderTests.mm -framework Foundation -framework Accelerate -framework CoreAudio -o .build/sanitized
+.build/sanitized
