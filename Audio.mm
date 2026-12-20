@@ -7,9 +7,10 @@
 #include <cmath>
 #include <algorithm>
 #include <atomic>
-#include <mutex>
+#include "AudioExchange.h"
 #include <unistd.h>
 #include "Spectrum.h"
+#include "Limiter.h"
 
 Filter design(int type,double hz,double gain,double q,double rate,int channel){
     double w=2*M_PI*std::min(hz,rate*.499)/rate,c=cos(w),a=sin(w)/(2*q),A=pow(10.,gain/40);
@@ -52,32 +53,43 @@ struct Bank{
         return x;
     }
 };
-static Bank current{},nextBank{},pending{};
-static std::mutex guard;
-static bool changed=false;
+// The main thread publishes whole tunings. The render thread owns the
+// running filter states and publishes complete loudness snapshots back.
+struct Tuning { Bank bank; double seed; };
+static Latest<Tuning> tunings;
+static Latest<MatchReading> readings;
+static Bank current{},nextBank{};
 static int fade=0;
 static LoudnessMatch match;
-static double pendingSeed=1;
+static LookaheadLimiter limiter;
+static bool limiting=false;
+static std::atomic<float> minimumGain{1};
+static std::atomic<unsigned> clips{0};
+static std::atomic<float> maximumTP{0};
+double truePeakMaximum(){return maximumTP.load(std::memory_order_relaxed);}
+double truePeakGuardDB(){return LookaheadLimiter::guardDB;}
+int truePeakDelayFrames(){return TruePeakDetector::delay;}
+double takeMinimumGain(){return minimumGain.exchange(1);}
+unsigned clippedFrames(){return clips.load();}
 static int dryMix=0;
 static std::atomic<bool> bypass{false};
-static MatchReading published{};
 void setMatchedBypass(int enabled){bypass.store(enabled!=0);}
 MatchReading matchReading(){
-    std::lock_guard lock(guard);
-    return published;
+    readings.take();
+    return readings.value();
 }
 static std::atomic<int> status{0};
 static std::atomic<float> peak{0};
 static std::atomic<unsigned> blocks{0};
 unsigned renderedBlocks(){return blocks.load();}
 void configureEQ(const Filter *filters,int count,double db,double initialDryDB){
-    std::lock_guard lock(guard);
-    pendingSeed=pow(10.,std::min(initialDryDB,0.)/20);
-    pending={};
+    Tuning update{};
+    update.seed=pow(10.,std::min(initialDryDB,0.)/20);
+    auto &pending=update.bank;
     pending.n=std::clamp(count,0,filterCapacity);
     if(pending.n) std::copy_n(filters,pending.n,pending.f);
     pending.gain=pow(10.,db/20);
-    changed=true;
+    tunings.publish(update);
 }
 double meter(){return peak.exchange(0);}
 int health(){return status.load();}
@@ -92,15 +104,16 @@ static OSStatus render(AudioObjectID,const AudioTimeStamp*,const AudioBufferList
     auto &dst=out->mBuffers[0];
     if(!src.mData || !dst.mData || src.mNumberChannels!=2 || dst.mNumberChannels!=2 || !src.mDataByteSize || src.mDataByteSize%(2*sizeof(float)) || src.mDataByteSize!=dst.mDataByteSize){status=-1;return 0;}
     const bool dry=bypass.load();
-    if(guard.try_lock()){
-        if(!fade && changed){
-            nextBank=pending;changed=false;fade=512;
-            match.reset(pendingSeed,dryMix==0);
-        }
-        published=match.reading;
-        guard.unlock();
+    if(!fade && tunings.take()){
+        nextBank=tunings.value().bank;
+        fade=512;
+        match.reset(tunings.value().seed,dryMix==0);
     }
+    readings.publish(match.reading);
     float high=0;
+    double left=0,lowest=1;
+    unsigned clipped=0;
+    auto *samples=static_cast<float*>(dst.mData);
     for(unsigned i=0;i<src.mDataByteSize/sizeof(float);i++){
         double x=((float*)src.mData)[i];
         if(!std::isfinite(x))x=0;
@@ -115,12 +128,20 @@ static OSStatus render(AudioObjectID,const AudioTimeStamp*,const AudioBufferList
         if(!(i%2))dryMix=std::clamp(dryMix+(dry ? 1:-1),0,512);
         if(dryMix)y+=(x*match.gain-y)*(dryMix/512.);
         if(i%2 && !transitioning)match.finishFrame();
-        high=std::max(high,float(fabs(y)));
-        ((float*)dst.mData)[i]=std::clamp(y,-1.,1.);
+        if(!(i%2)){left=y;continue;}
+        if(limiting)lowest=std::min(lowest,limiter.process(left,y));
+        const double framePeak=std::max(std::abs(left),std::abs(y));
+        high=std::max(high,float(framePeak));
+        if(framePeak>1)++clipped;
+        samples[i-1]=std::clamp(left,-1.,1.);
+        samples[i]=std::clamp(y,-1.,1.);
     }
     spectrum.push((float*)dst.mData,int(dst.mDataByteSize/(2*sizeof(float))));
     peak=std::max(peak.load(),high);
     if(status>=0)status=1;
+    if(limiting)maximumTP.store(float(limiter.outputPeak()),std::memory_order_relaxed);
+    if(clipped)clips.fetch_add(clipped,std::memory_order_relaxed);
+    if(lowest<1)minimumGain=std::min(float(lowest),minimumGain.load());
     ++blocks;
     return 0;
 }
@@ -153,9 +174,22 @@ void stopEQ(){
     if(tap){AudioHardwareDestroyProcessTap(tap);tap=0;}
     status=0;peak=0;blocks=0;
 }
-int startEQ(){
+static NSDictionary *monitorConfig(NSString *uid,NSString *tapUID){
+    // The watchdog expects render callbacks even if every player is paused.
+    // TapAutoStart would defer the first callback until a player produces audio.
+    return @{@"name":@"Contour Monitor",@"uid":NSUUID.UUID.UUIDString,
+             @"private":@YES,@"stacked":@NO,@"master":uid,
+             @"subdevices":@[@{@"uid":uid}],
+             @"taps":@[@{@"uid":tapUID,@"drift":@YES}],
+             @kAudioAggregateDeviceTapAutoStartKey:@NO};
+}
+int startEQ(int enableLimiter,double ceilingDB,int truePeak){
     stopEQ();
-    current=pending;changed=false;fade=0;
+    // The IOProc has stopped, so we temporarily own its consumer slot.
+    // Retain the last tuning on restart even with no new publication.
+    tunings.take();
+    current=tunings.value().bank;
+    fade=0;
     NSString *uid=CFBridgingRelease(get<CFStringRef>(outputID(),kAudioDevicePropertyDeviceUID));
     if(!uid)return -2;
     pid_t pid=getpid();
@@ -168,10 +202,15 @@ int startEQ(){
     if(err)return err;
     auto format=get<AudioStreamBasicDescription>(tap,kAudioTapPropertyFormat);
     if(format.mFormatID!=kAudioFormatLinearPCM || format.mSampleRate!=outputRate() || format.mChannelsPerFrame!=2 || format.mBytesPerFrame!=8 || !(format.mFormatFlags&kAudioFormatFlagIsFloat)){stopEQ();return -4;}
-    NSDictionary *config=@{@"name":@"Contour Monitor",@"uid":NSUUID.UUID.UUIDString,@"private":@YES,@"stacked":@NO,@"master":uid,@"subdevices":@[@{@"uid":uid}],@"taps":@[@{@"uid":desc.UUID.UUIDString,@"drift":@YES}],@"tapautostart":@YES};
+    NSDictionary *config=monitorConfig(uid,desc.UUID.UUIDString);
+    clips=0;
+    minimumGain=1;
+    limiting=enableLimiter!=0;
+    maximumTP=0;
+    limiter.prepare(format.mSampleRate,ceilingDB,limiting && truePeak);
     match.prepare(format.mSampleRate);
-    match.reset(pendingSeed,true);
-    published=match.reading;
+    match.reset(tunings.value().seed,true);
+    readings.publish(match.reading);
     dryMix=bypass.load() ? 512:0;
     err=AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)config,&device);
     if(!err && get<double>(device,kAudioDevicePropertyNominalSampleRate)!=format.mSampleRate)err=-5;

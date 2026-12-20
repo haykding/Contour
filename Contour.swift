@@ -532,6 +532,25 @@ class Model:ObservableObject {
     var activation:AnyCancellable?
     @Published var rate=max(32000,outputRate())
     @Published var preamp=0.0
+    @Published var showingProtection=false
+    @Published var headroom=min(6,max(0,load("extraHeadroom",0.0))) {
+        didSet {save("extraHeadroom",headroom);update()}
+    }
+    @Published var limiterEnabled=load("limiterEnabled",false) {
+        didSet {save("limiterEnabled",limiterEnabled);update()}
+    }
+    @Published var truePeak=load("truePeak",false) {
+        didSet {save("truePeak",truePeak);update()}
+    }
+    var limiterDelay:Double {
+        let frames=(rate*0.002).rounded()+(truePeak ? Double(truePeakDelayFrames()) : 0)
+        return 1000*frames/rate
+    }
+    @Published var ceilingDB=min(0,max(-3,load("limiterCeiling",-0.5))) {
+        didSet {save("limiterCeiling",ceilingDB);update()}
+    }
+    // Reserve at least the limiter ceiling, without charging the margin twice.
+    var reservedDB:Double {max(headroom,limiterEnabled ? -ceilingDB+(truePeak ? truePeakGuardDB():0) : 0)}
     let peakMeter=PeakMeter()
     var route=outputID(), started=Date()
     var lastBlock:UInt32=0
@@ -662,7 +681,7 @@ class Model:ObservableObject {
         _=combined(baseEdges[0],0)
         _=combined(baseEdges[1],sampleRate/2)
         for b in tone { _=combined(basePoint(b.hz),b.hz) }
-        recommendedTrim = -ceil(peak*10-0.000001)/10
+        recommendedTrim = -ceil((peak+reservedDB)*10-0.000001)/10
         let trim=profile.auto ? recommendedTrim : (soloID==nil ? profile.trim:min(profile.trim,recommendedTrim))
         if preamp != trim {preamp=trim}
         excess=max(0,peak+trim)
@@ -682,7 +701,7 @@ class Model:ObservableObject {
         #if QA
         message="Live audio is disabled in the QA build."
         #else
-        let err=startEQ()
+        let err=startEQ(limiterEnabled ? 1:0,ceilingDB,truePeak ? 1:0)
         if err==0 {live=true;lastBlock=renderedBlocks();started=Date()}
         else {message="Couldn’t start audio (\(err)). Check System Settings → Privacy & Security → Screen & System Audio Recording and select a stereo output."}
         #endif
@@ -709,6 +728,7 @@ class Model:ObservableObject {
             // Always drain the peak, even when the window is completely covered.
             let visible=NSApp.occlusionState.contains(.visible)
             peakMeter.update(meter(),visible:visible)
+            peakMeter.protection(takeMinimumGain(),clippedFrames(),truePeakMaximum())
             if visible && bypassed {peakMeter.showMatch(matchReading())}
         }
     }
@@ -1048,9 +1068,20 @@ final class PeakMeter:ObservableObject {
         let text=mode+String(format:" · %.1f dB",value.gainDB)
         if text != matchText {matchText=text}
     }
+    @Published private(set) var reduction=0.0
+    @Published private(set) var clipped:UInt32=0
+    @Published private(set) var maxTruePeak="—"
+    func protection(_ gain:Double,_ frames:UInt32,_ peak:Double=0){
+        let label=peak>0 ? String(format:"%.2f dBTP",20*log10(peak)):"—"
+        if maxTruePeak != label {maxTruePeak=label}
+        let db=abs((-200*log10(max(gain,1e-15))).rounded()/10)
+        if db != reduction {reduction=db}
+        if frames != clipped {clipped=frames}
+    }
     private var level=0.0
     func reset(){
         level=0
+        protection(1,0)
         if percent != 0 {percent=0}
     }
     func update(_ peak:Double,visible:Bool){
@@ -1219,6 +1250,73 @@ struct AdvancedFitEditor:View {
                 Button("Apply",action:apply).keyboardShortcut(.defaultAction).disabled(tuning.low>=rate*0.499)
             }
         }.padding(22).frame(width:540).background(Color(white:0.085)).environment(\.colorScheme,.dark).preferredColorScheme(.dark).tint(mint)
+    }
+}
+
+struct OutputProtection:View {
+    @ObservedObject var m:Model
+    @ObservedObject var meter:PeakMeter
+    var body:some View {
+        VStack(alignment:.leading,spacing:14){
+            Text("Output protection").font(.headline)
+            HStack {
+                Text("Auto preamp headroom")
+                Spacer()
+                Text(String(format:"%.1f dB",m.headroom)).monospacedDigit()
+            }
+            Slider(value:$m.headroom,in:0...6,step:0.5)
+                .accessibilityLabel("Extra headroom in decibels")
+            Text(String(format:"Recommended preamp  %.1f dB",m.recommendedTrim))
+                .monospacedDigit().foregroundStyle(mint)
+            if !m.profile.auto {
+                Text("Manual preamp stays unchanged. Enable Auto to apply the recommendation.")
+                    .foregroundStyle(.orange)
+            }
+            Divider()
+            Toggle("Stereo lookahead limiter",isOn:$m.limiterEnabled)
+                .toggleStyle(.switch).disabled(m.live)
+            HStack {
+                Picker("Detection",selection:$m.truePeak){
+                    Text("Sample").tag(false)
+                    Text("True Peak 8×").tag(true)
+                }.pickerStyle(.segmented).disabled(m.live || !m.limiterEnabled)
+            }
+            HStack {
+                Text(m.truePeak ? "True-peak ceiling":"Sample ceiling")
+                Spacer()
+                Stepper(String(format:m.truePeak ? "%.1f dBTP":"%.1f dBFS",m.ceilingDB),value:$m.ceilingDB,in:-3...0,step:0.1)
+                    .monospacedDigit().disabled(m.live || !m.limiterEnabled)
+            }
+            if m.truePeak {
+                Text(String(format:"8× detection includes a %.1f dB safety margin for peaks between samples.",truePeakGuardDB()))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text(String(format:"%.2f ms delay · 100 ms release · Includes matched bypass",m.limiterDelay))
+                .font(.caption).foregroundStyle(.secondary)
+            if m.live {Text("Turn off Live EQ to change limiter settings.").font(.callout)}
+            Divider()
+            HStack {
+                Text("Reduction")
+                Spacer()
+                Text(String(format:"%.1f dB",meter.reduction)).monospacedDigit()
+            }
+            HStack {
+                Text("Clipped frames")
+                Spacer()
+                Text(String(meter.clipped)).monospacedDigit()
+            }
+            if m.limiterEnabled && m.truePeak {
+                HStack {
+                    Text("Session peak")
+                    Spacer()
+                    Text(meter.maxTruePeak).monospacedDigit().foregroundStyle(mint)
+                }.help("Highest estimated output true peak since starting Live EQ")
+            }
+            Text("Applies to all presets. Auto reserves the larger of the headroom and ceiling margins.")
+                .font(.caption).foregroundStyle(.secondary)
+        }.fixedSize(horizontal:false,vertical:true).padding(20).frame(width:380)
+            .background(Color(white:0.085)).environment(\.colorScheme,.dark)
+            .preferredColorScheme(.dark).tint(mint)
     }
 }
 
@@ -1449,6 +1547,11 @@ struct Editor:View {
                 } else if m.excess>0.05 {
                     Text(String(format:"Clipping risk · try %.1f dB preamp",m.recommendedTrim)).foregroundStyle(.orange)
                 }
+                Button {m.showingProtection=true} label:{
+                    Label(m.limiterEnabled ? (m.truePeak ? "True Peak 8×":"Limiter on"):"Protection",systemImage:m.limiterEnabled ? "shield.fill":"shield")
+                        .foregroundStyle(m.limiterEnabled ? mint:Color.primary)
+                }.help("Auto preamp headroom, peak limiter and clipping statistics")
+                    .popover(isPresented:$m.showingProtection){OutputProtection(m:m,meter:m.peakMeter)}
                 if m.live {OutputMeter(peak:m.peakMeter).frame(width:100,height:4)}
                 Text(m.live ? (m.bypassed ? "Unfiltered":"Processing"):m.device.contains("eqMac") ? "Quit eqMac to use Live EQ":"EQ off").foregroundStyle(m.live ? mint:.secondary)
             }.font(.callout)

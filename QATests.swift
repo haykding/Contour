@@ -113,9 +113,42 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
     m.choose(.hd)
     checkQA(m.preamp == -6.4 && m.profile.bands.count==10)
     snapshot("default",930,870)
+    let manual=m.recommendedTrim
+    m.headroom=1.5
+    checkQA(m.preamp == -6.4 && abs(m.recommendedTrim-manual+1.5)<0.001)
+    m.headroom=0
     m.switchFlat()
     checkQA(m.showPrediction && !m.showFilters && m.draft.limit==6 && m.preamp >= -6)
     snapshot("flat",930,870)
+    let autoTrim=m.preamp
+    m.limiterEnabled=true
+    checkQA(abs(m.preamp-autoTrim+0.5)<0.001)
+    checkQA(!m.truePeak)
+    m.truePeak=true
+    checkQA(load("truePeak",false) && abs(m.preamp-autoTrim+0.8)<0.001)
+    checkQA(abs(m.limiterDelay-157.0/44.1)<0.001)
+    m.peakMeter.protection(0.5,0,0.8)
+    checkQA(m.peakMeter.maxTruePeak.hasSuffix("dBTP"))
+    m.peakMeter.reset()
+    checkQA(m.peakMeter.maxTruePeak=="—")
+    m.headroom=1
+    checkQA(abs(m.preamp-autoTrim+1)<0.001)
+    let protectionView=NSHostingView(rootView:OutputProtection(m:m,meter:m.peakMeter))
+    let protectionWindow=NSWindow(contentRect:CGRect(origin:.zero,size:protectionView.fittingSize),styleMask:[.borderless],backing:.buffered,defer:false)
+    protectionWindow.contentView=protectionView
+    protectionView.layoutSubtreeIfNeeded()
+    let shot=protectionView.bitmapImageRepForCachingDisplay(in:protectionView.bounds)!
+    protectionView.cacheDisplay(in:protectionView.bounds,to:shot)
+    try! shot.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/qa-protection.png"))
+    m.truePeak=false
+    m.ceilingDB = -2
+    checkQA(abs(m.preamp-autoTrim+2)<0.001)
+    checkQA(load("limiterEnabled",false) && load("extraHeadroom",Double.zero)==1)
+    m.ceilingDB = -0.5
+    m.limiterEnabled=false
+    m.headroom=0
+    checkQA(m.preamp==autoTrim)
+    print("PASS: protection settings, manual preservation, margin and ceiling interaction.")
     let normal=m.profile
     m.profile.toneSettings.bass=4
     let unsoloed=m.profile
@@ -533,9 +566,23 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
     let browserWindow=NSWindow(contentRect:CGRect(origin:.zero,size:browserHost.fittingSize),styleMask:[.borderless],backing:.buffered,defer:false)
     browserWindow.contentView=browserHost
     browserHost.layoutSubtreeIfNeeded()
+    // Check selection after AppKit has completed its initial layout.
+    RunLoop.main.run(until:Date(timeIntervalSinceNow:0.05))
+    checkQA(search.selection==sony.id)
+    func catalogTables(_ view:NSView)->[NSTableView] {
+        if let table=view as? NSTableView {return [table]}
+        return view.subviews.flatMap(catalogTables)
+    }
+    let tables=catalogTables(browserHost)
+    guard let models=tables.first(where:{$0.numberOfRows==3}),
+          let brands=tables.first(where:{$0.numberOfRows==661}) else {checkQA(false);return}
+    checkQA(!models.usesAutomaticRowHeights && !brands.usesAutomaticRowHeights)
+    checkQA(models.selectedRow==0 && brands.selectedRow==0)
     let browserImage=browserHost.bitmapImageRepForCachingDisplay(in:browserHost.bounds)!
     browserHost.cacheDisplay(in:browserHost.bounds,to:browserImage)
     try! browserImage.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/qa-headphones.png"))
+    models.selectRowIndexes(IndexSet(integer:1),byExtendingSelection:false)
+    checkQA(search.selection==search.matches[1].id)
     m.rate=44100;m.choose(sony.profile)
     checkQA(!m.dirty && m.samples.count==695 && m.samples[0].1 != HDMeasurement.samples[0].1)
     checkQA(abs(m.prediction[0].0-m.samples[0].1-m.eqAt(20).0)<0.00001)
@@ -556,10 +603,24 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
     checkQA(m.profile==sony.profile)
     search.measuredOnly=true
     checkQA(!search.matches.isEmpty && search.matches.allSatisfy{$0.offset != nil})
-    search.brand="Sony"
+    guard let sonyIndex=Headphones.brands.firstIndex(of:"Sony") else {checkQA(false);return}
+    brands.selectRowIndexes(IndexSet(integer:sonyIndex+1),byExtendingSelection:false)
     checkQA(search.matches.isEmpty && search.selection==nil)
     search.query=""
     checkQA(!search.matches.isEmpty && search.matches.allSatisfy{$0.brand=="Sony"})
+    browserHost.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until:Date(timeIntervalSinceNow:0.05))
+    checkQA(search.selection==search.matches.first?.id)
+    search.measuredOnly=false
+    search.brand=""
+    browserHost.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until:Date(timeIntervalSinceNow:0.05))
+    checkQA(search.matches.count==8850 && Headphones.item(search.selection) != nil)
+    checkQA(models.numberOfRows==8850 && brands.selectedRow==0)
+    models.scrollRowToVisible(8849)
+    models.selectRowIndexes(IndexSet(integer:8849),byExtendingSelection:false)
+    checkQA(search.selection==search.matches.last?.id)
+    print("PASS: headphone browser selection after search, filter change and full catalog reset.")
     m.choose(.hd)
     checkQA(m.samples.map{$0.1}==HDMeasurement.samples.map{$0.1})
     checkQA(m.recallDevice("Sony test") && m.profile==fit)

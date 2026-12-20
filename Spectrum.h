@@ -1,32 +1,50 @@
 #pragma once
 #include <Accelerate/Accelerate.h>
+#include "AudioExchange.h"
+#include <cstring>
 
 // A bounded tap on the final stereo output. The audio thread never waits for
 // the display. FFT setup, windowing and binning happen on the reader thread.
 struct SpectrumBuffer {
     static constexpr int N=8192;
-    std::atomic<bool> enabled{false};
-    std::mutex mutex;
-    float ring[N*2]{};
-    int cursor=0;
-    bool fresh=false;
+    // The second half gives the reader one full window of slack. Each
+    // stereo pair is atomic even if the reader is suspended for longer.
+    static constexpr unsigned mask=2*N-1;
+    struct Window { unsigned generation,end,count; };
+    std::atomic<uint64_t> ring[2*N]{};
+    std::atomic<unsigned> generation{0}; // odd while enabled
+    Latest<Window> windows;
+    Window writing{}; // audio thread only
     void enable(bool on){
-        std::lock_guard lock(mutex);
-        if(enabled.exchange(on)==on)return;
-        cursor=0; fresh=false;
-        std::fill_n(ring,N*2,0.f);
+        const unsigned g=generation.load();
+        if(bool(g&1)!=on)generation.store(g+1);
     }
     void push(const float *src,int frames){
-        if(!enabled.load(std::memory_order_relaxed) || !mutex.try_lock())return;
-        if(enabled){
-            if(frames>N){src+=(frames-N)*2;frames=N;}
-            int first=std::min(N-cursor,frames);
-            std::copy_n(src,2*first,ring+2*cursor);
-            std::copy_n(src+2*first,2*(frames-first),ring);
-            cursor=(cursor+frames)%N;
-            fresh=true;
+        const unsigned g=generation.load(std::memory_order_acquire);
+        if(!(g&1) || frames<=0)return;
+        if(frames>N){src+=(frames-N)*2;frames=N;}
+        if(g!=writing.generation)writing={g,writing.end,0};
+        for(int i=0;i<frames;i++){
+            uint64_t pair;
+            std::memcpy(&pair,src+2*i,sizeof pair);
+            ring[writing.end++ & mask].store(pair,std::memory_order_release);
         }
-        mutex.unlock();
+        writing.count=std::min(unsigned(N),writing.count+unsigned(frames));
+        windows.publish(writing);
+    }
+    bool snapshot(float *samples){
+        const unsigned g=generation.load();
+        if(!(g&1) || !windows.take())return false;
+        const auto w=windows.value();
+        if(w.generation!=g)return false;
+        std::fill_n(samples,2*(N-w.count),0.f);
+        for(unsigned i=0;i<w.count;i++){
+            uint64_t pair=ring[(w.end-w.count+i)&mask].load(std::memory_order_acquire);
+            std::memcpy(samples+2*(N-w.count+i),&pair,sizeof pair);
+        }
+        // Overwriting an old window requires at least one intervening
+        // publication (a push is capped at N). Drop contested snapshots.
+        return !windows.ready() && generation.load()==g;
     }
 };
 static SpectrumBuffer spectrum;
@@ -39,14 +57,7 @@ struct SpectrumFFT {
     ~SpectrumFFT(){if(plan)vDSP_destroy_fftsetup(plan);}
     bool read(float *out,int count,double rate,double top){
         if(!plan || count<2 || rate<=0 || top<=10)return false;
-        {
-            std::lock_guard lock(spectrum.mutex);
-            if(!spectrum.fresh)return false;
-            spectrum.fresh=false;
-            int offset=2*spectrum.cursor;
-            std::copy_n(spectrum.ring+offset,2*N-offset,samples);
-            std::copy_n(spectrum.ring,offset,samples+2*N-offset);
-        }
+        if(!spectrum.snapshot(samples))return false;
         // Pack left and right as the real and imaginary inputs. Summing
         // mirrored bin powers preserves stereo energy even in anti-phase.
         vDSP_vmul(samples,2,window,1,re,1,N);

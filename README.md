@@ -2,15 +2,23 @@
 
 # Contour
 
-A native macOS parametric equalizer for headphones. Start with a measured headphone preset, shape the sound to your taste and compare two tunings while you listen. Contour processes the default stereo output locally through Core Audio.
+**Contour is a system-wide parametric headphone equalizer for macOS.** Choose your headphones, fit a target curve with Auto Flat and fine-tune the bass, mids and treble. Switch between two tunings with A/B or compare against the original with loudness-matched bypass. Contour processes the default stereo output locally through Core Audio.
 
-[**Download Contour 1.0.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.0.0/Contour-1.0.0-arm64.dmg) · [Installation guide](docs/INSTALL.md) · [User guide](docs/GUIDE.md) · [Releases](https://github.com/haykding/Contour/releases/latest) · [Report an issue](https://github.com/haykding/Contour/issues)
+[**Download Contour 1.1.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.1.0/Contour-1.1.0-arm64.dmg) · [Installation guide](docs/INSTALL.md) · [User guide](docs/GUIDE.md) · [Releases](https://github.com/haykding/Contour/releases/latest) · [Report an issue](https://github.com/haykding/Contour/issues)
 
 [Buy me a coffee](https://buymeacoffee.com/haykding)
 
 ![Contour fitting 20 filters to the Harman 2018 target for the Sennheiser HD 660S2](docs/images/harman.png)
 
 *Auto Flat on the HD 660S2. White shows the original measurement, mint shows the EQ applied by the filters, and yellow predicts the result against the purple target.*
+
+## New in Contour 1.1
+
+- **Output protection.** Set extra headroom for Auto preamp and enable a stereo lookahead limiter. Choose sample detection or **8× true peak** to catch peaks between samples. Check gain reduction, clipped frames and session peak in the [Protection panel](docs/GUIDE.md#output-protection).
+- **Live EQ starts while music is paused.** Switch it off and back on without starting your player first. The audio engine now passes tuning changes to the render callback without locks.
+- **Headphone browser.** Search and scroll through the catalog without the table layout warning seen in earlier builds.
+
+The limiter starts off. To try it, leave Live EQ off, open **Protection** at the bottom of the window, enable the limiter and select **True Peak 8×**. Then turn on Live EQ.
 
 ## Find your headphones
 
@@ -33,9 +41,9 @@ The predicted curve uses a reference measurement. Your fit, ear pads and individ
 
 ## Install on macOS
 
-[**Download Contour 1.0.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.0.0/Contour-1.0.0-arm64.dmg) · macOS 14.4 or later
+[**Download Contour 1.1.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.1.0/Contour-1.1.0-arm64.dmg) · macOS 14.4 or later
 
-Open the DMG, drag **Contour** to **Applications**, then eject the disk and open Contour from Applications. The DMG is ad hoc signed and has not been notarized by Apple. Read the [first-launch instructions](docs/INSTALL.md#install-with-finder) if macOS cannot verify the developer.
+Open the DMG, drag **Contour** to **Applications**, then eject the disk and open Contour from Applications. The app and DMG are ad hoc signed and have not been notarized by Apple. Read the [first-launch instructions](docs/INSTALL.md#install-with-finder) if macOS cannot verify the developer.
 
 ![Drag Contour to Applications](docs/images/installer.png)
 
@@ -47,6 +55,8 @@ See the [installation manual](docs/INSTALL.md) for audio requirements, troublesh
 
 Run `./build.sh` to create a local Contour.app, then `./test.sh` for audio and bundle checks. Run `./qa.sh` in a macOS desktop session for offline UI tests, screenshots, benchmarks and sanitizer checks. The implementation uses SwiftUI, AppKit, Core Audio and Accelerate.
 
+For additional offline checks, run `Tools/check-render.sh` for render stress tests and benchmarks or `python3 Tools/check-true-peak.py` for an independent 32× peak check with NumPy and SciPy.
+
 ### Package a disk image
 
 After building, use a Python environment with `dmgbuild==2.0.0` installed. These commands package the local app for its build architecture.
@@ -54,7 +64,7 @@ After building, use a Python environment with `dmgbuild==2.0.0` installed. These
 ```sh
 mkdir -p .build/release
 swift Tools/InstallerArt.swift
-dmgbuild -s Tools/dmg.py "Contour 1.0.0" ".build/release/Contour-1.0.0-$(uname -m).dmg"
+dmgbuild -s Tools/dmg.py "Contour 1.1.0" ".build/release/Contour-1.1.0-$(uname -m).dmg"
 ```
 
 ## Credits and licensing

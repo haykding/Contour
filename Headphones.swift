@@ -73,6 +73,78 @@ final class LibrarySearch:ObservableObject,Identifiable {
     }
 }
 
+// Fixed-height native rows let AppKit virtualize large catalogs without
+// querying SwiftUI for row heights while it is already laying out a table.
+private struct CatalogTable<Row:View>:NSViewRepresentable {
+    let ids:[String]
+    @Binding var selection:String?
+    let height:CGFloat
+    let label:String
+    @ViewBuilder let row:(String)->Row
+
+    @MainActor final class Coordinator:NSObject,NSTableViewDataSource,NSTableViewDelegate {
+        var parent:CatalogTable
+        var updating=false
+        init(_ parent:CatalogTable){self.parent=parent}
+        func numberOfRows(in tableView:NSTableView)->Int {parent.ids.count}
+        func tableView(_ table:NSTableView,viewFor column:NSTableColumn?,row:Int)->NSView? {
+            let key=NSUserInterfaceItemIdentifier("CatalogRow")
+            let content=parent.row(parent.ids[row])
+            if let host=table.makeView(withIdentifier:key,owner:nil) as? NSHostingView<Row> {
+                host.rootView=content
+                return host
+            }
+            let host=NSHostingView(rootView:content)
+            host.sizingOptions=[]
+            host.identifier=key
+            return host
+        }
+        func tableViewSelectionDidChange(_ notification:Notification){
+            guard !updating,let table=notification.object as? NSTableView,
+                  parent.ids.indices.contains(table.selectedRow) else {return}
+            let id=parent.ids[table.selectedRow]
+            if parent.selection != id {parent.selection=id}
+        }
+    }
+    func makeCoordinator()->Coordinator {Coordinator(self)}
+    func makeNSView(context:Context)->NSScrollView {
+        let scroll=NSScrollView()
+        scroll.hasVerticalScroller=true
+        scroll.autohidesScrollers=true
+        let table=NSTableView()
+        table.setAccessibilityLabel(label)
+        table.headerView=nil
+        table.style = .fullWidth
+        table.usesAutomaticRowHeights=false
+        table.rowHeight=height
+        table.intercellSpacing = .zero
+        table.allowsEmptySelection=false
+        let column=NSTableColumn(identifier:NSUserInterfaceItemIdentifier(label))
+        column.resizingMask = .autoresizingMask
+        table.addTableColumn(column)
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.dataSource=context.coordinator
+        table.delegate=context.coordinator
+        scroll.documentView=table
+        return scroll
+    }
+    func updateNSView(_ scroll:NSScrollView,context:Context){
+        guard let table=scroll.documentView as? NSTableView else {return}
+        let coordinator=context.coordinator
+        let changed=ids != coordinator.parent.ids || table.numberOfRows != ids.count
+        coordinator.updating=true
+        defer {coordinator.updating=false}
+        coordinator.parent=self
+        if changed {table.reloadData()}
+        if let selection,let index=ids.firstIndex(of:selection) {
+            if changed || table.selectedRow != index {
+                table.selectRowIndexes(IndexSet(integer:index),byExtendingSelection:false)
+                table.scrollRowToVisible(index)
+            }
+        }
+    }
+}
+
 struct LibraryBrowser:View {
     @ObservedObject var search:LibrarySearch
     let close:()->Void
@@ -92,34 +164,30 @@ struct LibraryBrowser:View {
                 Button("Clear"){search.query="";search.brand="";search.measuredOnly=false}
             }
             HStack(spacing:0) {
-                List(selection:Binding<String?>(get:{search.brand},set:{search.brand=$0 ?? ""})){
-                    Text("All brands (\(Headphones.brands.count))").tag("")
-                    ForEach(Headphones.brands,id:\.self){brand in Text(brand).tag(brand)}
-                }.listStyle(.sidebar).frame(width:190)
+                CatalogTable(ids:[""]+Headphones.brands,
+                             selection:Binding(get:{search.brand},set:{search.brand=$0 ?? ""}),
+                             height:30,label:"Brands"){brand in
+                    Text(brand.isEmpty ? "All brands (\(Headphones.brands.count))":brand)
+                        .lineLimit(1).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,10)
+                }.frame(width:190)
                 Divider()
-                ScrollViewReader { scroll in
-                List(search.matches,selection:$search.selection){entry in
-                    HStack {
-                        VStack(alignment:.leading,spacing:4){
-                            Text(entry.model).fontWeight(.medium).lineLimit(1)
-                            Text(entry.source+" · "+entry.fixture).font(.callout).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if entry.offset != nil {
-                            Image(systemName:"waveform.path.ecg").foregroundStyle(mint).help("Measurement included")
-                        }
-                        Text(String(format:"%.1f dB",entry.preamp)).monospacedDigit().foregroundStyle(.secondary).frame(width:66,alignment:.trailing)
-                    }.padding(.vertical,4).tag(entry.id)
-                }.listStyle(.plain)
-                .onAppear {
-                    if let id=search.selection {scroll.scrollTo(id,anchor:.center)}
-                }
-                .onChange(of:search.matches.first?.id){_,_ in
-                    if let id=search.selection {scroll.scrollTo(id,anchor:.center)}
-                }
-                .overlay {
+                CatalogTable(ids:search.matches.map(\.id),selection:$search.selection,
+                             height:48,label:"Headphone presets"){id in
+                    if let entry=Headphones.item(id) {
+                        HStack {
+                            VStack(alignment:.leading,spacing:4){
+                                Text(entry.model).fontWeight(.medium).lineLimit(1)
+                                Text(entry.source+" · "+entry.fixture).font(.callout).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if entry.offset != nil {
+                                Image(systemName:"waveform.path.ecg").foregroundStyle(mint).help("Measurement included")
+                            }
+                            Text(String(format:"%.1f dB",entry.preamp)).monospacedDigit().foregroundStyle(.secondary).frame(width:66,alignment:.trailing)
+                        }.padding(.horizontal,10)
+                    }
+                }.overlay {
                     if search.matches.isEmpty {Text("No matching presets").foregroundStyle(.secondary)}
-                }
                 }
             }.frame(height:320).clipShape(RoundedRectangle(cornerRadius:9))
             if let entry=Headphones.item(search.selection) {

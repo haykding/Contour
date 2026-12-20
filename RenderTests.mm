@@ -1,7 +1,93 @@
 // Exercise the actual Core Audio callback without opening any devices.
 #include "Audio.mm"
 #include <cassert>
+static void checkLimiter(){
+    LookaheadLimiter test;
+    for(int rate:{32000,44100,48000,96000,192000,384000,768000}){
+        for(double db:{0.,-.5,-3.}){
+            test.prepare(rate,db);
+            const int delay=test.latency();
+            assert(delay==std::lround(rate*.002));
+            const double ceiling=pow(10.,db/20);
+            double previous=1;
+            for(int i=0;i<=rate;i++){
+                double l=.25,r=i==2*delay ? -4. : .125;
+                double g=test.process(l,r);
+                if(i<delay)assert(l==0 && r==0);
+                else if(i<2*delay)assert(l==.25 && r==.125 && g==1);
+                else if(i<3*delay){
+                    assert(g<=previous && previous-g<=1./delay+1e-10);
+                    assert(l==.25*g && r==.125*g);
+                }else if(i==3*delay){
+                    assert(fabs(r+ceiling)<1e-10 && fabs(l*16+r)<1e-12);
+                }else assert(g>=previous-1e-12);
+                if(i==rate)assert(g>.9999);
+                previous=g;
+            }
+            test.prepare(rate,db);
+            for(int i=0;i<rate/2;i++){
+                // Dense bursts, decreasing peaks and queue wrap-around.
+                double l=5.-4.*(i%(delay+4))/(delay+4),r=-.3*l;
+                test.process(l,r);
+                assert(std::isfinite(l) && fabs(l)<=ceiling+1e-10 && fabs(r+.3*l)<1e-10);
+                if(i<delay)assert(l==0);
+            }
+        }
+    }
+    printf("PASS: limiter delay, stereo link, lookahead ramp, release, reset and sample ceiling.\n");
+}
+static void checkTruePeak(){
+    LookaheadLimiter sample,tp;
+    for(int rate:{32000,44100,48000,96000,192000}){
+        sample.prepare(rate,-1);
+        tp.prepare(rate,-1,true);
+        assert(tp.latency()==sample.latency()+truePeakDelayFrames());
+        assert(tp.outputPeak()==0);
+        // A quarter-rate sine at 45 degrees has peaks 3.01 dB above its samples.
+        double sampleMax=0,tpMax=0;
+        for(int i=0;i<rate/2;i++){
+            double a=std::clamp(std::min(i,rate/2-i)/512.,0.,1.);
+            double r=(i%4<2 ? .85:-.85)*a,l=-r*.25;
+            double x=l,y=r;
+            sample.process(x,y);
+            tp.process(l,r);
+            assert(fabs(l+r*.25)<1e-12);
+            if(i>rate/4){
+                sampleMax=std::max(sampleMax,std::abs(y));
+                tpMax=std::max(tpMax,std::abs(r));
+            }
+        }
+        assert(sampleMax==.85 && sampleMax*sqrt(2.)>1.19);
+        assert(fabs(20*log10(tpMax*sqrt(2.))+1.3)<.03);
+        assert(fabs(20*log10(tp.outputPeak())+1.3)<.03);
+        tp.prepare(rate,-1,true);
+        assert(tp.outputPeak()==0);
+        for(int i=0;i<tp.latency()+500;i++){
+            double x=i==0 ? .1:0,y=0;
+            assert(tp.process(x,y)==1);
+            assert(x==(i==tp.latency() ? .1:0) && y==0);
+        }
+        tp.prepare(rate,-1,false);
+        assert(tp.latency()==sample.latency() && tp.outputPeak()==0);
+    }
+    printf("PASS: 8x intersample detection, original sample alignment, stereo gain and reset.\n");
+}
 int main(){
+    // Each toggle creates a fresh aggregate that must start without a playing source.
+    @autoreleasepool {
+        NSDictionary *previous=nil;
+        for(int i=0;i<10;i++){
+            NSString *tapUID=NSUUID.UUID.UUIDString;
+            NSDictionary *config=monitorConfig(@"output",tapUID);
+            assert([config[@kAudioAggregateDeviceTapAutoStartKey] isEqual:@NO]);
+            assert(![config[@"uid"] isEqual:previous[@"uid"]]);
+            assert([config[@"taps"][0][@"uid"] isEqual:tapUID]);
+            previous=config;
+        }
+    }
+
+    checkLimiter();
+    checkTruePeak();
     // Reference S readings from FFmpeg ebur128 at t=4.0, stereo.
     for(int rate:{32000,44100,48000,96000,192000}){
         match.prepare(rate);
@@ -106,7 +192,21 @@ int main(){
     configureEQ(nullptr,0,12,0);
     std::fill_n(src,1920,0.9f);
     for(int i=0;i<9;i++)run();
-    assert(meter()>1 && dst[0]==1);
+    assert(meter()>1 && dst[0]==1 && clippedFrames()>0);
+    clips=0;
+    limiting=true;
+    limiter.prepare(48000,-0.5);
+    for(int j=0;j<12;j++){
+        run();
+        for(float sample:dst)assert(fabs(sample)<=pow(10.,-.5/20)+1e-7);
+    }
+    assert(dst[0]>.94 && meter()<1 && clippedFrames()==0);
+    assert(takeMinimumGain()<.3 && takeMinimumGain()==1);
+    setMatchedBypass(1);
+    for(int j=0;j<10;j++)run();
+    assert(clippedFrames()==0 && dst[0]>0);
+    setMatchedBypass(0);
+    limiting=false;
     for(unsigned bytes:{0u,4u,12u,511u}){
         status=0;
         input.mBuffers[0].mDataByteSize=output.mBuffers[0].mDataByteSize=bytes;

@@ -1,0 +1,82 @@
+// Build once normally for allocation checks and once with ThreadSanitizer.
+#include "../Audio.mm"
+#include <cassert>
+#include <thread>
+#if !__has_feature(thread_sanitizer)
+#include "HeapProbe.h"
+#endif
+
+int main(){
+#if !__has_feature(thread_sanitizer)
+    if(!HeapProbe::install())return 2;
+#endif
+    // Test window wrap, disabled reads, zero padding and generation reset.
+    SpectrumBuffer tapTest;
+    float stereo[2*(SpectrumBuffer::N+1)],captured[2*SpectrumBuffer::N];
+    for(int i=0;i<SpectrumBuffer::N+1;i++){
+        stereo[2*i]=float(i+1);
+        stereo[2*i+1]=-float(i+1);
+    }
+    tapTest.enable(true);
+    tapTest.push(stereo,SpectrumBuffer::N+1);
+    assert(tapTest.snapshot(captured));
+    assert(!memcmp(stereo+2,captured,sizeof captured));
+    tapTest.push(stereo,2);
+    tapTest.enable(false);
+    tapTest.enable(true);
+    assert(!tapTest.snapshot(captured));
+    tapTest.push(stereo,1);
+    assert(tapTest.snapshot(captured));
+    for(int i=0;i<2*SpectrumBuffer::N-2;i++)assert(!captured[i]);
+    assert(captured[2*SpectrumBuffer::N-2]==1 && captured[2*SpectrumBuffer::N-1]==-1);
+
+    match.prepare(44100);
+    limiter.prepare(44100,-.5,true);
+    limiting=true;
+    enableSpectrum(1);
+    Filter filters[35];
+    for(int i=0;i<35;i++)filters[i]=design(0,50+i*230,1.5,2,44100,0);
+    configureEQ(filters,20,-6,-6);
+    std::atomic<bool> done{false};
+    unsigned transitions=0;
+    std::thread audio([&]{
+        float src[512],dst[512];
+        for(int i=0;i<512;i++)src[i]=float(.8*sin(i*.13));
+        AudioBufferList input{1,{{2,sizeof src,src}}},output{1,{{2,sizeof dst,dst}}};
+        for(int i=0;i<24000;i++){
+            const unsigned size=64u<<(i%3);
+            input.mBuffers[0].mDataByteSize=output.mBuffers[0].mDataByteSize=size*8;
+#if !__has_feature(thread_sanitizer)
+            HeapProbe::enter();
+#endif
+            render(0,nullptr,&input,nullptr,&output,nullptr,nullptr);
+#if !__has_feature(thread_sanitizer)
+            HeapProbe::leave();
+#endif
+            if(fade)transitions++;
+            for(unsigned j=0;j<size*2;j++)assert(std::isfinite(dst[j]) && fabs(dst[j])<=.944062);
+        }
+        done=true;
+    });
+    unsigned edits=0,reads=0;
+    float bins[320];
+    while(!done){
+        ++edits;
+        configureEQ(filters,edits%2 ? 35:20,edits%2 ? -6:5,-3);
+        setMatchedBypass(edits%16<4);
+        enableSpectrum(edits%32!=0);
+        if(readSpectrum(bins,320,44100,20000)){
+            for(float x:bins)assert(std::isfinite(x));
+            ++reads;
+        }
+        assert(std::isfinite(matchReading().gainDB));
+        meter();takeMinimumGain();
+    }
+    audio.join();
+    printf("%u blocks, %u edits, %u fading blocks, %u spectra\n",renderedBlocks(),edits,transitions,reads);
+    assert(transitions && edits && reads && !clippedFrames());
+#if !__has_feature(thread_sanitizer)
+    printf("Render heap events: %u\n",HeapProbe::events.load());
+    if(HeapProbe::events.load())return 3;
+#endif
+}

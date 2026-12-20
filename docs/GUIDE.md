@@ -52,7 +52,7 @@ Matched bypass continuously measures the original stereo audio and the active EQ
 ## Listening
 
 1. Quit any other system equalizer and choose your headphones or DAC under System Settings → Sound → Output. Start at low volume.
-2. Turn on Live EQ. Allow system audio access when macOS prompts you. If necessary, check Privacy & Security → Screen & System Audio Recording, then reopen Contour.
+2. Turn on Live EQ. Playback can be paused when you start or restart it. Allow system audio access when macOS prompts you. If necessary, check Privacy & Security → Screen & System Audio Recording, then reopen Contour.
 3. Play music on the default output. The meter should move. Turn off Live EQ to return to normal playback. If audio drops out, switch off Live EQ or quit Contour. Output or sample-rate changes stop the old audio session. Assigned devices can resume as described above.
 
 The app processes the default stereo output through a private Core Audio tap. It expects interleaved stereo Float32 at 32 kHz or higher. It stores no recordings. Apps routed to other devices are outside this path.
@@ -62,6 +62,21 @@ The app processes the default stereo output through a private Core Audio tap. It
 Drag a numbered handle for frequency and gain, or type values and press Return. Click Q factor to switch to octaves. Higher Q narrows a peak. A notch rejects its center frequency and has no gain setting. Left and right curves appear in mint and orange when using single-channel filters. The plot shows the summed filter response before preamp. Handles show individual settings.
 
 Auto preamp estimates the maximum combined boost across both channels and subtracts it. It cannot guarantee transient peaks never clip.
+
+## Output protection
+
+<img src="images/protection.png" width="340" alt="Output protection with 1 dB of headroom and the 8× true-peak limiter set to −0.5 dBTP">
+
+Open **Protection** in the bottom bar. These settings apply to every preset and both A/B slots. Start with 1 dB of headroom and a −0.5 dBFS ceiling. The initial settings of 0 dB and limiter off preserve earlier playback.
+
+- **Auto preamp headroom** adds 0–6 dB of margin above the estimated maximum combined boost across both channels. With the limiter enabled, Auto reserves at least the ceiling margin. For a +6 dB peak, 1 dB of headroom and a −0.5 dBFS ceiling, Auto sets −7 dB. Manual preamps stay unchanged. The panel shows the recommended value.
+- **Stereo lookahead limiter** applies the same gain to both channels, including matched bypass and transitions. Stop Live EQ before enabling or disabling the limiter or changing the detection mode or ceiling (−3 to 0 dB). Both modes use 2 ms of lookahead and a 100 ms release time constant.
+- **Sample** is the original mode. It limits sample values in dBFS. A reconstructed waveform can peak between those samples.
+- **True Peak 8×** checks eight positions per sample interval. It delays the original audio by another 69 frames for detection, giving about 3.56 ms total limiter delay at 44.1 kHz. Auto preamp and the limiter include a 0.3 dB safety margin. For example, −1 dBTP requests an internal threshold of −1.3 dB. Auto uses the larger of this 1.3 dB reserve and your headroom slider setting.
+- **Session peak** shows the highest estimated true peak of the final digital output since enabling Live EQ. It resets at the next start. This estimate can differ from other meters or DAC reconstruction. It does not measure headphone loudness.
+- **Reduction** shows the strongest attenuation in the most recent meter interval. **Clipped frames** counts stereo frames exceeding full scale immediately before the final output clamp. The count resets for each Live EQ session. If you see frequent reduction, increase headroom or lower the manual preamp.
+
+The frequency graph shows static filters before preamp. The LUFS comparison analyzes the signal upstream of output protection. Text preset exports include the effective preamp, while limiter settings stay in Contour.
 
 ## Headphone presets
 
