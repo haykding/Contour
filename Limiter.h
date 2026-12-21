@@ -23,6 +23,9 @@ public:
     // Allow for peaks between the 8x grid points and gain interpolation.
     static constexpr double guardDB=0.3;
     int latency() const {return delay+(oversample ? TruePeakDetector::delay : 0);}
+    bool detectsTruePeak() const {return oversample;}
+    simd_double2 inputPeaks() const {return detector.lastPeaks();}
+    simd_double2 outputPeaks() const {return monitor.lastPeaks();}
     double outputPeak() const {return maximumOutput;}
     void prepare(double rate,double ceilingDB,bool truePeak=false){
         oversample=truePeak;

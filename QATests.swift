@@ -139,6 +139,7 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:930,height:870),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView=view
         view.layoutSubtreeIfNeeded()
+        var popover:NSHostingView<PersonalEditor>?
         func trial(_ label:String,_ change:(Double)->Void){
             var model=[Double](),ui=[Double]()
             for i in 0..<36 {
@@ -147,6 +148,8 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
                     change(Double(i))
                     let u=CFAbsoluteTimeGetCurrent()
                     view.layoutSubtreeIfNeeded()
+                    popover?.layoutSubtreeIfNeeded()
+                    popover?.window?.displayIfNeeded()
                     window.displayIfNeeded()
                     if i>3 {
                         model.append((u-t)*1000)
@@ -164,12 +167,78 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         trial("mid"){m.profile.toneSettings.mid = -$0/10}
         m.showFilters=true
         trial("treble + filters"){m.profile.toneSettings.treble=$0/10}
+        var five=m.profile.toneSettings
+        five.personal=five.personalBands
+        five.personal![1].gain=1
+        five.personal![3].gain=2
+        five.usePersonal=true
+        m.profile.toneSettings=five
+        let gain=PersonalPanel(m:m).binding(1,\.gain,10)
+        trial("five compact"){gain.wrappedValue=$0/10}
+        let host=NSHostingView(rootView:PersonalEditor(m:m))
+        let popup=NSWindow(contentRect:CGRect(origin:.zero,size:host.fittingSize),styleMask:[.borderless],backing:.buffered,defer:false)
+        popup.contentView=host
+        popover=host
+        trial("five editor"){gain.wrappedValue = -$0/10}
         m.toneEditing(false)
+        checkQA(m.profile.toneSettings.personal?[1].gain == -3.5 && Profile.working==m.profile)
         checkQA(m.baseRevision==base && m.plotRevision>before)
         view.layoutSubtreeIfNeeded()
         let image=view.bitmapImageRepForCachingDisplay(in:view.bounds)!
         view.cacheDisplay(in:view.bounds,to:image)
         try! image.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/qa-after-drag.png"))
+    }
+    if CommandLine.arguments.contains("--drag") {
+        // In-process AppKit events only. Exercise the actual popover and its
+        // tracking loop without moving the system pointer or opening audio.
+        m.switchFlat()
+        var tone=Tone()
+        tone.personal=tone.personalBands
+        tone.usePersonal=true
+        m.profile.toneSettings=tone
+        let host=NSHostingView(rootView:Editor(m:m).frame(width:930,height:870))
+        let window=NSWindow(contentRect:NSRect(x:40,y:50,width:930,height:870),styleMask:[.borderless],backing:.buffered,defer:false)
+        window.contentView=host
+        window.alphaValue=0
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        m.editingPersonal=true
+        RunLoop.main.run(until:Date(timeIntervalSinceNow:0.5))
+        typealias Gain=PersonalGainSlider.Control
+        func controls(_ view:NSView)->[Gain]{
+            if let slider=view as? Gain {return [slider]}
+            return view.subviews.flatMap{controls($0)}
+        }
+        let sliders=NSApp.windows.compactMap{$0.contentView}.flatMap{controls($0)}
+        checkQA(sliders.count==5)
+        for slider in sliders {
+            let before=m.profile.toneSettings.personalBands.map{$0.gain}
+            let popup=slider.window!
+            checkQA(popup !== window && slider.isEnabled && slider.numberOfTickMarks==0)
+            func mouse(_ type:NSEvent.EventType,_ fraction:Double)->NSEvent {
+                let location=slider.convert(NSPoint(x:slider.bounds.width*fraction,y:slider.bounds.midY),to:nil)
+                return NSEvent.mouseEvent(with:type,location:location,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:popup.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)!
+            }
+            var intermediate=Set<Double>()
+            popup.sendEvent(mouse(.leftMouseDown,0.5))
+            for step in 1...24 {
+                popup.sendEvent(mouse(.leftMouseDragged,0.5+Double(step)/80))
+                RunLoop.main.run(until:Date(timeIntervalSinceNow:0.008))
+                for (old,new) in zip(before,m.profile.toneSettings.personalBands.map({$0.gain})) where old != new {
+                    intermediate.insert(new)
+                }
+            }
+            popup.sendEvent(mouse(.leftMouseUp,0.85))
+            let after=m.profile.toneSettings.personalBands.map{$0.gain}
+            let delta=zip(before,after).filter{$0 != $1}
+            print("Distinct intermediate gains",intermediate.count,"final gains",after)
+            checkQA(intermediate.count>=3 && delta.count==1 && delta[0].1>4 && !intermediate.contains(delta[0].1))
+            checkQA(delta[0].1==(slider.doubleValue*10).rounded()/10 && Profile.working==m.profile)
+        }
+        m.editingPersonal=false
+        window.orderOut(nil)
+        print("PASS: all five popover mouse drags, intermediate updates and release persistence.")
+        return
     }
     if CommandLine.arguments.contains("--bench") {
         m.switchFlat()
@@ -186,7 +255,17 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         view.layoutSubtreeIfNeeded()
         if name.hasPrefix("visual-"){
             func inject(_ v:NSView){
-                if let surface=v as? HoverSurface {surface.cursorPoint=CGPoint(x:width*0.43,y:surface.bounds.height*0.48)}
+                if let display=v as? StereoMeterView.Display {
+                    var sample=LevelReading()
+                    sample.post.left=ChannelLevel(peak:0.72,power:0.07,truePeak:0.83,maximum:0.91,overload:0)
+                    sample.post.right=ChannelLevel(peak:0.5,power:0.033,truePeak:0.61,maximum:0.79,overload:0)
+                    sample.pre.left=ChannelLevel(peak:1.12,power:0.12,truePeak:1.3,maximum:1.4,overload:1)
+                    sample.pre.right=ChannelLevel(peak:0.92,power:0.08,truePeak:1.08,maximum:1.1,overload:0)
+                    sample.gain=0.7
+                    display.consume(sample,10)
+                    checkQA(display.left.clipped==m.meterPre && display.right.maximum>display.right.hold)
+                }
+                if !name.hasPrefix("visual-meters"),let surface=v as? HoverSurface {surface.cursorPoint=CGPoint(x:width*0.43,y:surface.bounds.height*0.48)}
                 if let trace=v as? SpectrumView.Trace {
                     trace.wantsLayer=true
                     trace.bins=trace.bins.indices.map{Float(-44+16*sin(Double($0)*0.1))}
@@ -200,6 +279,143 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         view.cacheDisplay(in:view.bounds,to:image)
         let url=URL(fileURLWithPath:".build/qa-\(name).png")
         try! image.representation(using:.png,properties:[:])!.write(to:url)
+    }
+    if CommandLine.arguments.contains("--levels") {
+        var strip=StereoMeterView.Strip()
+        strip.update(ChannelLevel(peak:1,power:0.01,truePeak:1,maximum:1,overload:0),1,0)
+        checkQA(strip.peak==0 && strip.hold==0 && abs(strip.rms+20)<0.001)
+        strip.update(ChannelLevel(),2.9,1.9)
+        checkQA(strip.hold==0 && strip.peak < -40)
+        strip.update(ChannelLevel(),3.1,0.2)
+        checkQA(strip.hold<0)
+        m.switchFlat()
+        m.showLevels=true
+        m.limiterEnabled=true
+        m.truePeak=true
+        m.live=true
+        snapshot("visual-meters",930,870)
+        m.meterPre=true
+        m.showSpectrum=true
+        snapshot("visual-meters-small",845,695)
+        m.meterGR=false
+        m.expanded=true
+        snapshot("visual-meters-wide",1180,780)
+        m.live=false
+        checkQA(load("showLevels",false) && load("meterPre",false) && !load("meterGR",true))
+        print("PASS: meter hold, decay, RMS, pre/post selection, saved preferences and layouts.")
+        return
+    }
+    if CommandLine.arguments.contains("--match-ab") {
+        func near(_ value:Double,_ expected:Double,line:Int = #line){
+            checkQA(abs(value-expected)<1e-8,line:line)
+        }
+        m.rate=44100
+        let a=Profile(name:"A",bands:[],auto:false,trim:-2)
+        let b=Profile(name:"B",bands:[],auto:false,trim:-4.5)
+        m.choose(a)
+        checkQA(!m.matchAB && m.other==nil)
+        m.matchAB=true
+        near(m.comparisonDB,0)
+        m.switchSlot()
+        near(m.comparisonDB,0)
+        m.choose(b)
+        near(m.comparisonDB,0)
+        m.switchSlot()
+        near(m.comparisonDB,-2.5)
+        near(m.playbackTrim,-4.5)
+        near(m.preamp,-2)
+        near(m.dryGain,-4.5)
+        checkQA(m.profile==a && m.other?.profile==b)
+        func rendered(_ expected:Double,line:Int = #line){
+            let db=comparisonTestGain()
+            print("Rendered slot",m.slotName,"bypass",m.bypassed,"match",m.matchAB,"gain",db)
+            checkQA(abs(db-expected)<0.00001,line:line)
+        }
+        rendered(-4.5)
+        m.toggleBypass()
+        rendered(-4.5)
+        m.switchSlot()
+        rendered(-4.5)
+        m.switchSlot()
+        rendered(-4.5)
+        m.matchAB=false
+        rendered(-2)
+        m.matchAB=true
+        rendered(-4.5)
+        snapshot("matched-ab",845,695)
+        let restored=Model()
+        checkQA(restored.matchAB && restored.profile==a && restored.other?.profile==b)
+        near(restored.comparisonDB,-2.5)
+        m.adaptiveMatch=true
+        m.toggleBypass()
+        m.switchSlot()
+        checkQA(!m.bypassed && m.profile==b)
+        near(m.playbackTrim,-4.5)
+        m.switchSlot()
+        near(m.comparisonDB,-2.5)
+        m.matchAB=false
+        near(m.playbackTrim,-2)
+        near(m.dryGain,-2)
+        m.matchAB=true
+        m.copyToOther()
+        near(m.comparisonDB,0)
+        m.profile.trim=1
+        near(m.comparisonDB,-3)
+        near(m.excess,0)
+        m.profile.trim=3
+        m.copyToOther()
+        m.profile.trim=5
+        near(m.comparisonDB,-2)
+        near(m.dryGain,0)
+        near(m.excess,3)
+        var shaped=Profile(name:"Shaped",bands:[
+            Band(hz:140,gain:4,q:1,channel:1),
+            Band(hz:3000,gain:-5,q:2,channel:2),
+            Band(hz:1500,gain:24,q:1,enabled:false)])
+        var tone=Tone(bass:2,mid:-1,treble:1.5)
+        tone.personal=tone.personalBands
+        tone.personal![1].gain=1.7
+        tone.personal![3].gain=2.2
+        tone.usePersonal=true
+        shaped.toneSettings=tone
+        m.choose(shaped)
+        m.copyToOther()
+        m.choose(Profile(name:"Unity",bands:[],auto:false))
+        m.limiterEnabled=true
+        m.truePeak=true
+        m.headroom=1.5
+        for rate in [32000.0,44100,48000,96000,192000] {
+            m.rate=rate
+            m.update()
+            let level=m.comparisonDB
+            checkQA(level < -1.5)
+            m.switchSlot()
+            near(m.referenceDB,level)
+            near(m.comparisonDB,0)
+            checkQA(m.profile==shaped)
+            m.switchSlot()
+            near(m.comparisonDB,level)
+        }
+        m.choose(Profile(name:"Audition",bands:[Band(hz:400,gain:-1)],auto:false))
+        let offset=m.comparisonDB
+        checkQA(offset<0)
+        m.solo(m.profile.bands.first!.id)
+        near(m.comparisonDB,0)
+        m.solo(nil)
+        near(m.comparisonDB,offset)
+        m.savePreset("Unmatched export")
+        checkQA(m.saved.last?.trim==0 && m.preamp==0)
+        m.live=true
+        snapshot("matched-ab-live",845,695)
+        m.toggleBypass()
+        snapshot("matched-ab-bypass",845,695)
+        m.toggleBypass()
+        near(m.comparisonDB,offset)
+        m.live=false
+        m.matchAB=false
+        checkQA(!Model().matchAB)
+        print("PASS: A/B level matching, swaps, solo, bypass, persistence, copy, edits, rate and protection changes.")
+        return
     }
     checkQA(!m.live && m.profile == .hd && !m.dirty)
     m.rate=44100
@@ -314,11 +530,11 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
     m.copyToOther()
     checkQA(m.other?.profile==initial)
     m.update()
-    checkQA(abs(matchedDryGain([(0,0)],preamp:-6,weights:[1])+6)<1e-10)
-    checkQA(abs(matchedDryGain([(6,6)],preamp:-8,weights:[1])+2)<1e-10)
-    checkQA(matchedDryGain([(6,6)],preamp:1,weights:[1])==0)
-    checkQA(abs(matchedDryGain([(0,-100)],preamp:0,weights:[1])+3.01029995664)<1e-8)
-    let weighted=matchedDryGain([(10,10),(0,0)],preamp:-12,weights:[1,9])
+    checkQA(abs(referenceLevelDB([(0,0)],preamp:-6,weights:[1])+6)<1e-10)
+    checkQA(abs(referenceLevelDB([(6,6)],preamp:-8,weights:[1])+2)<1e-10)
+    checkQA(referenceLevelDB([(6,6)],preamp:1,weights:[1])==7)
+    checkQA(abs(referenceLevelDB([(0,-100)],preamp:0,weights:[1])+3.01029995664)<1e-8)
+    let weighted=referenceLevelDB([(10,10),(0,0)],preamp:-12,weights:[1,9])
     checkQA(abs(weighted-(-12+10*log10(1.9)))<1e-9)
     print("PASS: A/B, drafts, previous presets, persistence, bypass and stereo power matching.")
     let oldConfig=Data(#"{"strength":100,"target":"Flat","limit":6,"custom":[0,0,0,0,0]}"#.utf8)
@@ -547,6 +763,26 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         for (sample,pair) in zip(HDMeasurement.samples,m.prediction){verify(sample.0,sample.1,pair)}
     }
     checkResponses()
+    let simple=m.profile.toneSettings
+    var five=simple
+    five.personal=five.personalBands
+    five.usePersonal=true
+    five.personal![1].gain = -1.7
+    five.personal![3].gain = 2.1
+    m.profile.toneSettings=five
+    checkQA(m.profile.processingBands.count==37 && m.curves.allSatisfy{max($0.0,$0.1)+m.preamp<0.0001})
+    checkResponses()
+    snapshot("personal",845,695)
+    let editorHost=NSHostingView(rootView:PersonalPanel(m:m).editor.environment(\.colorScheme,.dark).tint(mint))
+    let editorWindow=NSWindow(contentRect:CGRect(origin:.zero,size:editorHost.fittingSize),styleMask:[.borderless],backing:.buffered,defer:false)
+    editorWindow.contentView=editorHost
+    editorHost.layoutSubtreeIfNeeded()
+    let editorShot=editorHost.bitmapImageRepForCachingDisplay(in:editorHost.bounds)!
+    editorHost.cacheDisplay(in:editorHost.bounds,to:editorShot)
+    try! editorShot.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/qa-personal-editor.png"))
+    m.profile.toneSettings.bypass=true
+    checkResponses()
+    m.profile.toneSettings=simple
     m.profile.toneSettings.midHz=2480
     checkResponses()
     m.profile.bands[3].channel=2
@@ -629,6 +865,29 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         let all=try PresetFile.encode(full,preamp:-10,rate:44100,format:.apo)
         let reimport=try PresetFile.parse(all,name:"Full",rate:44100)
         checkQA(reimport.profile.processingBands==full.processingBands)
+        var personal=full.toneSettings
+        personal.personal=personal.personalBands
+        personal.usePersonal=true
+        checkQA(personal.filters==full.toneSettings.filters)
+        personal.personal![1].gain = -2.3
+        personal.personal![3].gain = 1.6
+        personal.personal![3].q = 1.27
+        personal.personal![4].hz = 9800
+        full.toneSettings=personal
+        let restoredPersonal=try JSONDecoder().decode(Profile.self,from:JSONEncoder().encode(full))
+        checkQA(restoredPersonal==full && full.processingBands.count==37)
+        let expanded=try PresetFile.encode(full,preamp:-10,rate:44100,format:.apo)
+        let parsed=try PresetFile.parse(expanded,name:"Full",rate:44100)
+        checkQA(parsed.profile.processingBands==full.processingBands)
+        full.toneSettings.bypass=true
+        checkQA(full.processingBands==full.bands)
+        full.toneSettings.bypass=false
+        full.toneSettings.usePersonal=false
+        checkQA(full.processingBands==reimport.profile.processingBands)
+        personal.personal!.removeLast()
+        let malformed=try JSONEncoder().encode(personal)
+        checkQA((try? JSONDecoder().decode(Tone.self,from:malformed))==nil)
+        print("PASS: Personal EQ layout recall, bypass, persistence and 37-filter exchange.")
         for invalid in ["# Empty","Include: file.txt","Preamp: nan dB","Filter 1: ON PK Fc 0 Hz Gain 10 dB Q 1","GraphicEQ: 100 0; 80 2","Channel: L\nPreamp: 3 dB","Filter: ON LP Fc 200 Hz"] {
             checkQA((try? PresetFile.parse(invalid,name:"bad",rate:44100))==nil)
         }

@@ -33,9 +33,10 @@ int main(){
     match.prepare(44100);
     limiter.prepare(44100,-.5,true);
     limiting=true;
+    levels.prepare(44100);enableLevels(1);
     enableSpectrum(1);
-    Filter filters[35];
-    for(int i=0;i<35;i++)filters[i]=design(0,50+i*230,1.5,2,44100,0);
+    Filter filters[37];
+    for(int i=0;i<37;i++)filters[i]=design(0,50+i*230,1.5,2,44100,0);
     configureEQ(filters,20,-6,-6,0);
     std::atomic<bool> done{false};
     unsigned transitions=0;
@@ -62,9 +63,13 @@ int main(){
     float bins[320];
     while(!done){
         ++edits;
-        configureEQ(filters,edits%2 ? 35:20,edits%2 ? -6:5,-3,edits%4<2);
+        configureEQ(filters,edits%2 ? 37:20,edits%2 ? -6:5,-3,edits%4<2);
         setMatchedBypass(edits%16<4);
         enableSpectrum(edits%32!=0);
+        if(edits%128==0)enableLevels(edits%1024!=0);
+        if(edits%257==0)resetLevels();
+        LevelReading sample{};
+        if(readLevels(&sample))assert(sample.post.left.peak<=1 && sample.post.right.peak<=1);
         if(readSpectrum(bins,320,44100,20000)){
             for(float x:bins)assert(std::isfinite(x));
             ++reads;

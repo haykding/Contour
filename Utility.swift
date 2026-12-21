@@ -123,6 +123,7 @@ struct StatusControls:View {
         Toggle("Live EQ",isOn:Binding(get:{m.live},set:{_ in m.toggle()}))
         Toggle("Matched bypass",isOn:Binding(get:{m.bypassed},set:{_ in m.toggleBypass()}))
         BypassMatchingMenu(m:m)
+        Toggle("Match A/B",isOn:$m.matchAB).disabled(m.soloID != nil)
         Button("Switch to "+m.otherName){m.switchSlot()}.disabled(m.editingFit)
         if m.soloID != nil {Button("End solo"){m.solo(nil)}}
         Button("Headphone presets…"){showEditor();m.openLibrary()}
@@ -168,6 +169,7 @@ struct UtilityCommands:Commands {
             Button(m.live ? "Stop Live EQ":"Start Live EQ"){m.toggle()}.keyboardShortcut("l",modifiers:[.command,.shift])
             Button(m.bypassed ? "Return to EQ":"Matched bypass"){m.toggleBypass()}.keyboardShortcut("b",modifiers:[.command,.shift])
             BypassMatchingMenu(m:m)
+            Toggle("Match A/B",isOn:$m.matchAB).disabled(m.soloID != nil)
             Button("Switch A/B"){m.switchSlot()}.disabled(m.editingFit).keyboardShortcut("x",modifiers:[.command,.shift])
             Button(m.showSpectrum ? "Hide spectrum":"Show spectrum"){m.showSpectrum.toggle()}.keyboardShortcut("s",modifiers:[.command,.option])
             Divider()

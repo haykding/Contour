@@ -1,14 +1,14 @@
 # Install Contour on macOS
 
-[**Download Contour 1.2.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.2.0/Contour-1.2.0-arm64.dmg) · macOS 14.4 or later · No Terminal or Xcode required
+[**Download Contour 1.3.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.3.0/Contour-1.3.0-arm64.dmg) · macOS 14.4 or later · No Terminal or Xcode required
 
 Check **Apple menu → About This Mac** for an Apple M-series chip. The DMG runs on Apple silicon only. Contour was tested on macOS 27.3. Earlier versions and Intel source builds are unverified.
 
 ## Install with Finder
 
-1. Open `Contour-1.2.0-arm64.dmg` from Downloads.
+1. Open `Contour-1.3.0-arm64.dmg` from Downloads.
 2. Drag the **Contour** icon onto **Applications** in the installer window. Wait for the copy to finish.
-3. Eject **Contour 1.2.0** in Finder. Open **Applications** and double-click **Contour**.
+3. Eject **Contour 1.3.0** in Finder. Open **Applications** and double-click **Contour**.
 
 ![Contour disk image with the app icon and Applications shortcut](images/installer.png)
 
@@ -60,14 +60,14 @@ Choose one of these methods. You only need to do this once per version.
 In Terminal, run the following commands in order.
 
 ```sh
-git clone --depth 1 --branch v1.2.0 https://github.com/haykding/Contour.git
+git clone --depth 1 --branch v1.3.0 https://github.com/haykding/Contour.git
 cd Contour
 ./install.sh
 ```
 
 ### With a ZIP download
 
-1. Open [Contour 1.2](https://github.com/haykding/Contour/releases/tag/v1.2.0) and click **Source code (zip)** under Assets.
+1. Open [Contour 1.3](https://github.com/haykding/Contour/releases/tag/v1.3.0) and click **Source code (zip)** under Assets.
 2. Double-click the ZIP in Finder to extract it if necessary.
 3. In Terminal type `cd` followed by a space. Drag the extracted folder into Terminal and press Return.
 4. Run `zsh ./install.sh`.

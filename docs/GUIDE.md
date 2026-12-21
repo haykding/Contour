@@ -41,6 +41,10 @@ Use **File → Import EQ Preset…** for UTF-8 text. **Save** adds a unique name
 
 Your current tuning starts in **A**. Select **B** to start with a copy, then adjust a slider or choose another preset. Click A or B, or press **⌘⇧X**, to switch between them. Each side retains its filters, tone, correction and preamp across launches. Apply pending Auto Flat changes before quitting to keep them. Use the arrow beside A/B to copy the active tuning over the other side. Contour asks before replacing an existing tuning.
 
+**Match A/B** is optional and starts off. Enable it in the bottom bar, the Audio menu or the menu bar utility. Select the other slot once to initialize it if needed. With Live EQ on, switch between A and B using **⌘⇧X**. The bottom bar shows the selected slot’s playback adjustment. For example, “A −2.50 dB” means Contour is turning A down by 2.50 dB to match B. The quieter slot stays at 0.00 dB adjustment. This preference persists across launches.
+
+Contour estimates both levels using the same fixed IEC programme spectrum and K-weighting, including active filters, personal tone and each slot’s preamp. Edits recalculate the adjustment. The comparison never boosts either slot or changes system volume, saved preamps or exports. Solo suspends matching. Matched bypass follows the adjusted playback level using the existing bypass setting. Individual recordings and limiter activity can still affect perceived loudness.
+
 With **Live EQ** on, press **Matched bypass** or **⌘⇧B** to hear unfiltered audio. Press again to return. The graph continues to show your tuning. Switching sides or choosing a preset also returns to filtered audio. Bypass is temporary and starts off at launch. Turning Live EQ off removes the tap and returns to normal system playback without attenuation.
 
 Choose **Audio → Bypass matching** or **Bypass matching** in the menu bar utility. Contour remembers this choice across launches. Both modes crossfade over 512 frames and attenuate the dry signal only. If matching would require a boost, the gain stops at 0 dB. A and B keep their separate preamps.
@@ -109,6 +113,19 @@ The horizontal axis is logarithmic. Each decade has grid lines at multiples 1 th
 - **Combined EQ** shows the summed filter response before preamp in mint, with orange for the right channel when channels differ.
 - **HD 660S2 · Measured** shows the original uncorrected model measurement in white, independent of preset edits. It uses all 695 points of the [oratory1990 measurement published by AutoEq](https://github.com/jaakkopasanen/AutoEq/blob/master/measurements/oratory1990/data/over-ear/Sennheiser%20HD%20660S2.csv), from 20 to 19,955.54 Hz. Values are relative to approximately 0 dB at 1 kHz. Library presets with raw data use their own measurement.
 
+## Stereo level meters
+
+Enable **Meters** beside **Spectrum** while Live EQ is on. The meters start hidden. Select **Post** to watch Contour’s final digital output or **Pre** to see the signal entering the limiter after EQ, preamp and comparison or bypass adjustments. Switching views leaves the audio unchanged.
+
+Each channel shows 300 ms RMS in solid color and sample peaks in lighter shading. The thin line holds the 8× true peak for two seconds. The numbers below L and R show the highest true peak in dBTP since reset. Red starts at −1 dB as an early warning.
+
+- **OVER** means a sample exceeded full scale before protection. Check Post to see how the limiter handled it.
+- **CLIP** means Contour clamped an output sample.
+- **TP!** means the estimated peak between samples exceeded 0 dBTP without a sample overload.
+- **GR** shows limiter gain reduction in dB. The amber bar grows downward to 12 dB. Hide it from the Pre/Post menu.
+
+Click the meter or choose **Reset peaks** to clear the warnings and history for both views. If you often see CLIP or heavy gain reduction, lower the preamp and check the same passage again. These readings describe the digital signal inside Contour and cannot measure headphone listening volume.
+
 ## Auto Flat
 
 Choose **Auto Flat** to fit the selected measurement. The first new fit uses Flat, 100% strength and a 6 dB maximum boost. Older Auto Flat curves keep their original filters and show 15 dB as the available ceiling until refitted. **Restore previous** returns to the prior tuning.
@@ -176,11 +193,23 @@ Precise preserves the original fitting behavior. Variable smoothing increases fr
 
 Regional strength interpolates on a log frequency scale. At 80% global strength and 50% regional strength, the fitter requests 40% of the difference before the boost and cut limits. Correction tapers toward zero over up to one third of an octave inside restricted edges. Filter centers stay in range, but the response of a physical filter can extend outside it. The reference target and RMS continue to cover the full measurement. Save a preset to recall the applied options.
 
-## Personal tuning
+## Personal EQ 2.0
 
 Select **Auto Flat** for the selected headphone correction, then adjust Bass, Mid and Treble under the graph. All three start at 0 dB. The controls work with any preset and leave its numbered filters unchanged. Bass and Treble use 120 Hz and 4 kHz shelves with Q 0.707. Mid uses a broad peaking filter with Q 0.8. Type a center frequency from 200 to 4000 Hz into the Mid field or use its 10 Hz stepper. The default is 1000 Hz. Each gain spans ±9 dB in 0.1 dB increments. The yellow predicted curve includes all three controls. Leave Auto preamp enabled to account for boosts.
 
-**Bypass tone** temporarily removes all three tone adjustments. **Enable tone** brings them back. Editing a control also re-enables tone. **Reset** returns all three to 0 dB and Mid to 1000 Hz. Choose **Save as…** while tone is enabled to save the correction and your preferences together. The preset also remembers the bypass setting if you save while bypassed.
+Click **Personal EQ…** and choose **Five bands**. This layout gives you five gain sliders below the graph. Reopen the editor to enter exact frequency, gain and Q. Use the 0.1 dB steppers for small changes. A higher Q narrows a bell or changes the transition of a shelf.
+
+| Band | Shape | Starting frequency from neutral |
+|---|---|---:|
+| Sub-bass | Low shelf | 55 Hz |
+| Bass | Bell | 220 Hz |
+| Mid | Bell | 1,000 Hz |
+| Presence | Bell | 3,000 Hz |
+| Air | High shelf | 9,500 Hz |
+
+The first switch carries over any active bass and treble shelves at 120 Hz and 4 kHz and keeps your current mid frequency. This preserves the sound of existing tunings. Later switches recall each layout independently. Only one plays at a time. All five frequencies are editable from 20 Hz to 20 kHz and Q from 0.1 to 10. The engine limits frequencies near half the output sample rate.
+
+**Bypass tone** temporarily removes the personal filters while keeping the underlying calibration. **Enable tone** brings them back. Editing a gain, frequency or Q also enables tone. The reset arrow restores just the active layout. Choose **Save as…** to keep both layouts and the bypass state in a Contour preset. Save a separate copy before opening older versions. External text exports contain the active filter response and do not preserve both editing layouts.
 
 ## Quality checks
 

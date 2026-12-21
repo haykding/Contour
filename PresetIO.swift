@@ -63,7 +63,7 @@ struct PresetFile {
                 guard label.first=="filter",label.count==1 || (label.count==2 && Int(label[1]) != nil) else {
                     throw problem("Unsupported directive “\(key.prefix(48))”. Only EQ settings can be imported.")
                 }
-                guard points.isEmpty,bands.count<35,t.count>=5,["on","off"].contains(t[0]),t[2]=="fc",t[4]=="hz" else {
+                guard points.isEmpty,bands.count<37,t.count>=5,["on","off"].contains(t[0]),t[2]=="fc",t[4]=="hz" else {
                     throw problem("Expected a parametric filter with Fc in Hz.")
                 }
                 let kind:Int
@@ -108,15 +108,20 @@ struct PresetFile {
             guard bands.allSatisfy({abs($0.gain)<=24}) else {throw PresetError("GraphicEQ requires filter gains beyond ±24 dB.")}
         }
         var tone=Tone()
-        // Contour can export 32 numbered filters plus its three tone controls.
+        // Extra exported filters occupy the five personal slots in shape order.
         if bands.count>32 {
-            for b in bands.dropFirst(32){
-                guard b.channel==0,b.enabled,abs(b.gain)<=9 else {throw problem("Maximum 32 numbered filters.")}
-                if b.kind==2 && b.hz==120 && b.q==0.707 && tone.bass==0 {tone.bass=b.gain}
-                else if b.kind==3 && b.hz==4000 && b.q==0.707 && tone.treble==0 {tone.treble=b.gain}
-                else if b.kind==0 && b.q==0.8 && (200...4000).contains(b.hz) && tone.mid==0 {tone.mid=b.gain;tone.midHz=b.hz}
-                else {throw problem("Maximum 32 numbered filters.")}
+            var slots=tone.personalBands
+            var start=0
+            for band in bands.dropFirst(32) {
+                guard let i=slots.indices.first(where:{$0>=start && slots[$0].kind==band.kind}) else {
+                    throw problem("Maximum 32 filters plus five personal bands.")
+                }
+                slots[i]=band
+                start=i+1
             }
+            guard Tone.valid(slots) else {throw problem("Invalid extra personal filters.")}
+            tone.personal=slots
+            tone.usePersonal=true
             bands=Array(bands.prefix(32))
         }
         var profile=Profile(name:name,bands:bands,auto:preamp==nil,trim:preamp ?? 0)

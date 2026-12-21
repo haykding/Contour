@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include "Spectrum.h"
 #include "Limiter.h"
+#include "StereoLevels.h"
 
 Filter design(int type,double hz,double gain,double q,double rate,int channel){
     double w=2*M_PI*std::min(hz,rate*.499)/rate,c=cos(w),a=sin(w)/(2*q),A=pow(10.,gain/40);
@@ -61,7 +62,7 @@ void iecReferenceWeights(const double *frequencies,int count,double rate,double 
     }
 }
 
-constexpr int filterCapacity=35; // 32 editable bands plus bass, mid and treble
+constexpr int filterCapacity=37; // 32 parametric plus five personal bands
 struct Bank{
     Filter f[filterCapacity]; int n; double gain;
     double state[2][filterCapacity][2];
@@ -91,6 +92,10 @@ static int fade=0;
 static LoudnessMatch match;
 static LookaheadLimiter limiter;
 static bool limiting=false;
+static StereoLevels levels;
+void enableLevels(int enabled){levels.enable(enabled!=0);}
+void resetLevels(){levels.reset();}
+int readLevels(LevelReading *result){return levels.read(*result);}
 static std::atomic<float> minimumGain{1};
 static std::atomic<unsigned> clips{0};
 static std::atomic<float> maximumTP{0};
@@ -132,6 +137,7 @@ static OSStatus render(AudioObjectID,const AudioTimeStamp*,const AudioBufferList
     auto &src=in->mBuffers[in->mNumberBuffers-1];
     auto &dst=out->mBuffers[0];
     if(!src.mData || !dst.mData || src.mNumberChannels!=2 || dst.mNumberChannels!=2 || !src.mDataByteSize || src.mDataByteSize%(2*sizeof(float)) || src.mDataByteSize!=dst.mDataByteSize){status=-1;return 0;}
+    const bool metering=levels.begin();
     const bool dry=bypass.load();
     if(!fade && tunings.take()){
         nextBank=tunings.value().bank;
@@ -161,13 +167,17 @@ static OSStatus render(AudioObjectID,const AudioTimeStamp*,const AudioBufferList
             else if(!transitioning)match.finishFrame();
         }
         if(!(i%2)){left=y;continue;}
-        if(limiting)lowest=std::min(lowest,limiter.process(left,y));
+        const double preL=left,preR=y;
+        const double gain=limiting ? limiter.process(left,y):1;
+        lowest=std::min(lowest,gain);
         const double framePeak=std::max(std::abs(left),std::abs(y));
         high=std::max(high,float(framePeak));
         if(framePeak>1)++clipped;
         samples[i-1]=std::clamp(left,-1.,1.);
         samples[i]=std::clamp(y,-1.,1.);
+        if(metering)levels.add(preL,preR,samples[i-1],samples[i],left,y,gain,limiting ? &limiter:nullptr);
     }
+    if(metering)levels.publish();
     if(ramping)match.reading.gainDB=20*std::log10(match.gain);
     readings.publish(match.reading);
     spectrum.push((float*)dst.mData,int(dst.mDataByteSize/(2*sizeof(float))));
@@ -179,6 +189,23 @@ static OSStatus render(AudioObjectID,const AudioTimeStamp*,const AudioBufferList
     ++blocks;
     return 0;
 }
+#ifdef CONTOUR_QA
+// Read the actual Swift-configured stereo path offline after transitions settle.
+double comparisonTestGain(){
+    static bool prepared=false;
+    if(!prepared){match.prepare(44100);prepared=true;}
+    float src[8820],dst[8820];
+    for(int i=0;i<4410;i++){
+        src[2*i]=float(.1*sin(2*M_PI*1000*i/44100));
+        src[2*i+1]=-src[2*i];
+    }
+    AudioBufferList in{1,{{2,sizeof src,src}}},out{1,{{2,sizeof dst,dst}}};
+    for(int block=0;block<3;block++)render(0,nullptr,&in,nullptr,&out,nullptr,nullptr);
+    double dry=0,wet=0;
+    for(int i=0;i<8820;i++){dry+=src[i]*src[i];wet+=dst[i]*dst[i];}
+    return 10*log10(wet/dry);
+}
+#endif
 static AudioObjectID tap,device;
 static AudioDeviceIOProcID proc;
 template<class T> T get(AudioObjectID id,AudioObjectPropertySelector sel){
@@ -241,6 +268,7 @@ int startEQ(int enableLimiter,double ceilingDB,int truePeak){
     minimumGain=1;
     limiting=enableLimiter!=0;
     maximumTP=0;
+    levels.prepare(format.mSampleRate);
     limiter.prepare(format.mSampleRate,ceilingDB,limiting && truePeak);
     match.prepare(format.mSampleRate);
     match.reset(tunings.value().seed,true,tunings.value().fixedIEC);

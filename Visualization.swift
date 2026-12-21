@@ -157,6 +157,19 @@ struct PlotTools:View {
             if m.showSpectrum {
                 Text(m.live ? "dBFS":"Requires Live EQ").foregroundStyle(.secondary)
             }
+            Toggle("Meters",isOn:$m.showLevels).toggleStyle(.checkbox)
+                .help("Show stereo peak, RMS and true peak during Live EQ")
+            if m.showLevels {
+                Menu {
+                    Picker("Meter position",selection:$m.meterPre){
+                        Text("Pre-limiter").tag(true)
+                        Text("Post-limiter").tag(false)
+                    }
+                    Toggle("Gain reduction",isOn:$m.meterGR).disabled(!m.limiterEnabled)
+                    Button("Reset peaks"){resetLevels()}
+                } label:{Text(m.meterPre ? "Pre":"Post")}
+                    .frame(width:68).help("Meter position and gain reduction")
+            }
             Spacer()
             Menu {
                 Button("All filters"){m.solo(nil)}
@@ -181,4 +194,146 @@ struct PlotTools:View {
                 .accessibilityLabel(m.expanded ? "Exit full-screen graph":"Full-screen graph")
         }.font(.callout).padding(.horizontal,18).frame(height:25)
     }
+}
+
+// The meter refreshes its own small view without invalidating the EQ graph.
+struct StereoMeterView:NSViewRepresentable {
+    let live:Bool
+    let pre:Bool
+    let reduction:Bool
+
+    struct Strip {
+        var peak = -80.0, rms = -80.0, hold = -80.0, until=0.0, maximum = -80.0
+        var clipped=false
+        static func db(_ v:Double)->Double {20*log10(max(0.0001,v))}
+        mutating func update(_ v:ChannelLevel,_ now:Double,_ elapsed:Double){
+            peak=max(Self.db(v.peak),peak-24*elapsed)
+            rms=Self.db(sqrt(max(0,v.power)))
+            let tp=Self.db(v.truePeak)
+            if tp>=hold {hold=tp;until=now+2}
+            else if now>until {hold=max(tp,hold-24*elapsed)}
+            maximum=Self.db(v.maximum)
+            clipped=v.overload != 0
+        }
+        var value:String {maximum <= -80 ? "—":String(format:"%+.1f",maximum)}
+    }
+
+    final class Display:NSView {
+        var left=Strip(),right=Strip(),gain=0.0
+        private var live=false,pre=false,reduction=false
+        private var timer:Timer?
+        private var last=0.0
+        private var generation:UInt32?
+        override var isFlipped:Bool {true}
+        override var acceptsFirstResponder:Bool {true}
+        override func viewDidMoveToWindow(){
+            super.viewDidMoveToWindow()
+            schedule()
+        }
+        func configure(_ active:Bool,_ before:Bool,_ gr:Bool){
+            guard active != live || before != pre || gr != reduction else {return}
+            if active != live || before != pre {clear()}
+            live=active;pre=before;reduction=gr
+            schedule()
+            needsDisplay=true
+        }
+        private func schedule(){
+            timer?.invalidate();timer=nil
+            guard window != nil && live else {return}
+            let clock=Timer(timeInterval:1.0/30,target:self,selector:#selector(refresh),userInfo:nil,repeats:true)
+            RunLoop.main.add(clock,forMode:.common)
+            timer=clock
+        }
+        private func clear(){
+            left=Strip();right=Strip();gain=0;last=0
+            setAccessibilityValue("No signal")
+            needsDisplay=true
+        }
+        @objc private func refresh(){
+            guard window?.occlusionState.contains(.visible)==true else {return}
+            var frame=LevelReading()
+            if readLevels(&frame) != 0 {consume(frame,ProcessInfo.processInfo.systemUptime)}
+        }
+        func consume(_ frame:LevelReading,_ now:Double){
+            if generation != frame.generation {clear();generation=frame.generation}
+            let dt=last==0 ? 0:now-last
+            last=now
+            let side=pre ? frame.pre:frame.post
+            left.update(side.left,now,dt)
+            right.update(side.right,now,dt)
+            gain=max(0,-Strip.db(frame.gain),gain-20*dt)
+            setAccessibilityValue("Maximum true peak, left "+left.value+", right "+right.value+" dBTP"+(left.clipped || right.clipped ? ", sample overload":""))
+            needsDisplay=true
+        }
+        override func mouseDown(with event:NSEvent){_ = accessibilityPerformPress()}
+        override func accessibilityPerformPress()->Bool {
+            resetLevels()
+            clear()
+            return true
+        }
+        override func draw(_ dirtyRect:NSRect){
+            let top:CGFloat=20, bottom=max(top+1,bounds.height-22)
+            let height=bottom-top
+            let secondary=NSColor(white:0.68,alpha:1)
+            let red=NSColor.systemRed,amber=NSColor.systemOrange
+            func y(_ db:Double)->CGFloat {
+                // Expand the last 12 dB for precise readings near full scale.
+                let v=min(3,max(-60,db))
+                return top+height*(v >= -12 ? (3-v)/30 : 0.5+(-12-v)/96)
+            }
+            func text(_ str:String,_ x:CGFloat,_ y:CGFloat,_ color:NSColor,_ size:CGFloat=10){
+                let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.monospacedDigitSystemFont(ofSize:size,weight:.medium),.foregroundColor:color]
+                let label=str as NSString
+                label.draw(at:NSPoint(x:x-label.size(withAttributes:attrs).width/2,y:y-6),withAttributes:attrs)
+            }
+            func bar(_ x:CGFloat,_ width:CGFloat,_ a:CGFloat,_ b:CGFloat,_ color:NSColor){
+                guard b>a else {return}
+                color.setFill()
+                NSRect(x:x-width/2,y:a,width:width,height:b-a).fill()
+            }
+            let ticks=height>210 ? [3,0,-3,-6,-9,-12,-18,-24,-30,-36,-48,-60] :
+                height>120 ? [0,-3,-6,-12,-24,-36,-60]:[0,-6,-12,-36,-60]
+            for tick in ticks {
+                let line=y(Double(tick))
+                text(tick>0 ? "+3":String(tick),12,line,tick==0 ? .white:secondary)
+                bar(52,56,line,line+0.5,.init(white:1,alpha:0.18))
+            }
+            func strip(_ channel:Strip,_ x:CGFloat,_ title:String){
+                let alert=channel.clipped || channel.maximum>0
+                text(channel.clipped ? (pre ? "OVER":"CLIP"):alert ? "TP!":title,x,8,alert ? red:secondary)
+                bar(x,16,top,bottom,.init(white:0.055,alpha:1))
+                let zones:[(Double,Double,NSColor)]=[(-60,-12,NSColor(mint)),(-12,-6,.systemGreen),(-6,-3,.systemYellow),(-3,-1,amber),(-1,3,red)]
+                for (lo,hi,color) in zones {
+                    bar(x,14,y(min(hi,channel.peak)),y(lo),color.withAlphaComponent(0.48))
+                    bar(x,14,y(min(hi,channel.rms)),y(lo),color)
+                }
+                if channel.hold > -60 {
+                    let line=y(channel.hold)
+                    bar(x,18,line,line+2,channel.hold>0 ? red:.white)
+                }
+                text(channel.value,x,bottom+13,alert ? red:secondary,9)
+            }
+            strip(left,37,"L")
+            strip(right,68,"R")
+            if reduction {
+                text("GR",97,8,amber)
+                bar(97,9,top,bottom,.init(white:0.055,alpha:1))
+                bar(97,9,top,top+height*min(1,gain/12),amber)
+                text(String(format:"%.1f",gain),97,bottom+13,amber,9)
+            }
+        }
+    }
+    func makeNSView(context:Context)->Display {
+        let display=Display()
+        display.wantsLayer=true
+        display.setAccessibilityElement(true)
+        display.setAccessibilityRole(.button)
+        display.setAccessibilityLabel("Stereo levels. Press to reset peak history.")
+        display.toolTip="Solid: 300 ms RMS · shaded: sample peak · white line: 2 s true-peak hold. Numbers: maximum dBTP. OVER before limiting · CLIP at output. TP!: above 0 dBTP. GR: gain reduction, 0–12 dB. Click to reset both taps."
+        return display
+    }
+    func updateNSView(_ display:Display,context:Context){
+        display.configure(live,pre,reduction)
+    }
+    static func dismantleNSView(_ display:Display,coordinator:()){display.configure(false,false,false)}
 }

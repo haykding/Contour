@@ -13,9 +13,9 @@ class TruePeakDetector {
         Pair ring[2*N]{};
         double weight[N/2]{};
         unsigned index=0;
+        void clear(){index=0;std::fill_n(ring,2*N,Pair{0,0});}
         void prepare(){
-            index=0;
-            std::fill_n(ring,2*N,Pair{0,0});
+            clear();
             double total=0;
             for(int i=0;i<N/2;i++){
                 const double x=N/2-.5-i, a=2*M_PI*x/N;
@@ -37,9 +37,12 @@ class TruePeakDetector {
     Stage<128> first;
     Stage<16> second;
     Stage<8> third;
+    Pair channels{};
 public:
     static constexpr int delay=128/2+16/4+8/8;
     void prepare(){first.prepare();second.prepare();third.prepare();}
+    void clear(){first.clear();second.clear();third.clear();channels={};}
+    Pair lastPeaks() const {return channels;}
     double push(double &left,double &right){
         Pair a[2],b[2],c[2],peak={0,0};
         first.push(Pair{left,right},a);
@@ -51,6 +54,7 @@ public:
                 peak=simd_max(peak,simd_max(simd_abs(c[0]),simd_abs(c[1])));
             }
         }
+        channels=peak;
         return std::max(peak.x,peak.y);
     }
 };

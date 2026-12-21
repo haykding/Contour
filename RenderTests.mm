@@ -72,6 +72,59 @@ static void checkTruePeak(){
     }
     printf("PASS: 8x intersample detection, original sample alignment, stereo gain and reset.\n");
 }
+static void checkLevels(){
+    constexpr int frames=480;
+    float src[2*frames],dst[2*frames],baseline[2*frames];
+    AudioBufferList in{1,{{2,sizeof src,src}}},out{1,{{2,sizeof dst,dst}}};
+    auto block=[&]{render(0,nullptr,&in,nullptr,&out,nullptr,nullptr);};
+    LevelReading value{};
+    match.prepare(48000);
+    current.gain=1;
+    for(int i=0;i<frames;i++){
+        src[i*2]=.5*sin(2*M_PI*i/48);
+        src[i*2+1]=.125*cos(2*M_PI*i/48);
+    }
+    for(int mode:{0,1,2}){
+        limiting=mode!=0;
+        for(int enabled:{0,1}){
+            enableLevels(enabled);
+            levels.prepare(48000);
+            limiter.prepare(48000,-.5,mode==2);
+            for(int j=0;j<35;j++)block();
+            if(!enabled){
+                memcpy(baseline,dst,sizeof dst);
+                assert(!readLevels(&value));
+                continue;
+            }
+            assert(memcmp(baseline,dst,sizeof dst)==0);
+            assert(readLevels(&value));
+            for(auto side:{value.pre,value.post}){
+                assert(fabs(side.left.peak-.5)<1e-6 && fabs(side.right.peak-.125)<1e-6);
+                assert(fabs(side.left.power-.125)<1e-6 && fabs(side.right.power-.0078125)<1e-6);
+                assert(!side.left.overload && !side.right.overload);
+            }
+        }
+    }
+    // Inter-sample overload on the right, with neither sample exceeding unity.
+    for(int i=0;i<frames;i++){src[2*i]=0;src[2*i+1]=i%4<2 ? .85f:-.85f;}
+    resetLevels();
+    for(int j=0;j<50;j++)block();
+    assert(readLevels(&value) && value.pre.right.maximum>1.18 && !value.pre.right.overload);
+    assert(value.post.right.maximum<1 && value.gain<.9 && value.pre.left.maximum<.51);
+    memset(src,0,sizeof src);
+    for(int j=0;j<40;j++)block();
+    assert(readLevels(&value) && value.pre.right.maximum>1 && value.pre.right.power==0);
+    resetLevels();block();
+    assert(readLevels(&value) && !value.pre.right.maximum && !value.post.right.maximum);
+    limiting=false;
+    src[0]=1.25;block();src[0]=0;block();
+    assert(readLevels(&value) && value.pre.left.overload && value.post.left.overload);
+    assert(value.pre.left.peak==1.25 && value.post.left.peak==1 && !value.post.right.overload);
+    block();resetLevels();assert(!readLevels(&value));
+    enableLevels(0);block();assert(!readLevels(&value));
+    blocks=0;clips=0;maximumTP=0;minimumGain=1;meter();
+    puts("PASS: stereo peak, RMS, true peak, pre/post overload, reset, gain reduction and bit-identical output.");
+}
 int main(){
     // Each toggle creates a fresh aggregate that must start without a playing source.
     @autoreleasepool {
@@ -86,6 +139,7 @@ int main(){
         }
     }
 
+    checkLevels();
     checkLimiter();
     checkTruePeak();
     // Table 2 anchors and a midpoint in log frequency.
@@ -166,16 +220,16 @@ int main(){
     src[0]=NAN;src[3]=INFINITY;run();
     for(float sample:dst) assert(std::isfinite(sample));
     src[0]=0;src[3]=src[2]; // Restore both sine channels after the invalid-input test.
-    // Compare the actual time-domain output of all 35 slots against their product.
-    Filter chain[35];
-    for(int i=0;i<35;i++) chain[i]=design(0,1000,0.2,1,48000,0);
-    configureEQ(chain,35,-7,-6,0);run();run();run();
-    assert(current.n==35);
+    // Compare the actual time-domain output of all 37 slots against their product.
+    Filter chain[37];
+    for(int i=0;i<37;i++) chain[i]=design(0,1000,0.2,1,48000,0);
+    configureEQ(chain,37,-7.4,-6,0);run();run();run();
+    assert(current.n==37);
     for(int i=0;i<1920;i+=2)assert(fabs(dst[i]-src[i])<0.0001);
     // Switch a stereo EQ to an attenuated dry signal and back without
     // stopping the callback. Verify the dry path and both ends of the fade.
     setMatchedBypass(1);run();
-    if(current.n!=35 || dryMix!=512 || fade)return 2;
+    if(current.n!=37 || dryMix!=512 || fade)return 2;
     for(int i=0;i<1920;i++){
         const double mix=std::min(1.,(i/2+1)/512.);
         assert(fabs(dst[i]-src[i]*(1+mix*(pow(10.,-6./20)-1)))<1e-4);
@@ -270,5 +324,5 @@ int main(){
         for(int i=0;i<2048;i++)assert(std::isfinite(b.run(i==0?1:0,0)));
         combinations++;
     }
-    printf("PASS: stereo rendering, invalid input, 35 filters, fades, clipping and %d stability cases.\n",combinations);
+    printf("PASS: stereo rendering, invalid input, 37 filters, fades, clipping and %d stability cases.\n",combinations);
 }

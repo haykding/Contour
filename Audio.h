@@ -28,9 +28,19 @@ void stopEQ(void);
 int health(void);
 unsigned renderedBlocks(void);
 double meter(void);
+// Linear amplitudes, mean square over the last 300 ms and latched sample overload.
+typedef struct { double peak,power,truePeak,maximum; int overload; } ChannelLevel;
+typedef struct { ChannelLevel left,right; } StereoLevel;
+typedef struct { StereoLevel pre,post; double gain; unsigned generation; } LevelReading;
+void enableLevels(int enabled);
+void resetLevels(void);
+int readLevels(LevelReading *result);
 void enableSpectrum(int enabled);
 int readSpectrum(float *out,int count,double rate,double top);
 int testEQ(void);
+#ifdef CONTOUR_QA
+double comparisonTestGain(void);
+#endif
 #ifdef __cplusplus
 }
 #endif

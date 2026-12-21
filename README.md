@@ -4,15 +4,22 @@
 
 **Contour is a system-wide parametric headphone equalizer for macOS.** Choose your headphones, fit a target curve with Auto Flat and fine-tune the bass, mids and treble. Switch between two tunings with A/B or compare against the original with loudness-matched bypass. Contour processes the default stereo output locally through Core Audio.
 
-[**Download Contour 1.2.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.2.0/Contour-1.2.0-arm64.dmg) · [Installation guide](docs/INSTALL.md) · [User guide](docs/GUIDE.md) · [Releases](https://github.com/haykding/Contour/releases/latest) · [Report an issue](https://github.com/haykding/Contour/issues)
+[**Download Contour 1.3.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.3.0/Contour-1.3.0-arm64.dmg) · [Installation guide](docs/INSTALL.md) · [User guide](docs/GUIDE.md) · [Releases](https://github.com/haykding/Contour/releases/latest) · [Report an issue](https://github.com/haykding/Contour/issues)
 
 [Buy me a coffee](https://buymeacoffee.com/haykding)
 
-![Contour fitting 20 filters to the Harman 2018 target for the Sennheiser HD 660S2](docs/images/harman.png)
+![Stereo meters alongside the HD 660S2 correction curve](docs/images/stereo-meters.png)
 
-*Auto Flat on the HD 660S2. White shows the original measurement, mint shows the EQ applied by the filters, and yellow predicts the result against the purple target.*
+*HD 660S2 with 20-band Auto Flat and simulated stereo levels. The amber bar shows limiter gain reduction.*
 
-## New in Contour 1.2
+## New in Contour 1.3
+
+- **[Stereo meters](docs/GUIDE.md#stereo-level-meters)**. Enable **Meters** beside Spectrum to see left and right RMS, sample peaks and 8× true peaks. Check levels before or after limiting and click the meters to clear overload warnings.
+- **[Personal EQ 2.0](docs/GUIDE.md#personal-eq-20)**. Choose three simple controls or five adjustable bands from sub-bass to air. Each layout remembers its settings independently of the headphone correction.
+- **[Match A/B](docs/GUIDE.md#compare-two-tunings)**. Turn down the louder tuning automatically to compare tone at a similar listening level. Switch slots with **⇧⌘X**.
+- **[Audio reference tests](docs/STANDARDS.md)**. Run the optional offline checks for IEC programme weighting, ITU loudness and true peak, and EBU reference signals.
+
+## Headphone calibration and comparison
 
 ### Auto Flat 2.0
 
@@ -69,7 +76,7 @@ The predicted curve uses a reference measurement. Your fit, ear pads and individ
 
 ## Install on macOS
 
-[**Download Contour 1.2.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.2.0/Contour-1.2.0-arm64.dmg) · macOS 14.4 or later
+[**Download Contour 1.3.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.3.0/Contour-1.3.0-arm64.dmg) · macOS 14.4 or later
 
 Open the DMG, drag **Contour** to **Applications**, then eject the disk and open Contour from Applications. The app and DMG are ad hoc signed and have not been notarized by Apple. Read the [first-launch instructions](docs/INSTALL.md#install-with-finder) if macOS cannot verify the developer.
 
@@ -81,7 +88,7 @@ See the [installation manual](docs/INSTALL.md) for audio requirements, troublesh
 
 ## Development
 
-Run `./build.sh` to create a local Contour.app, then `./test.sh` for audio and bundle checks. Run `./qa.sh` in a macOS desktop session for offline UI tests, screenshots, benchmarks and sanitizer checks. The implementation uses SwiftUI, AppKit, Core Audio and Accelerate.
+Run `./build.sh` to create a local Contour.app, then `./test.sh` for audio and bundle checks. Run `./qa.sh` in a macOS desktop session for offline UI tests, screenshots, benchmarks and sanitizer checks. See [audio reference tests](docs/STANDARDS.md) for the optional IEC, ITU and EBU suite. The implementation uses SwiftUI, AppKit, Core Audio and Accelerate.
 
 For additional offline checks, run `Tools/check-render.sh` for render stress tests and benchmarks or `python3 Tools/check-true-peak.py` for an independent 32× peak check with NumPy and SciPy.
 
@@ -92,7 +99,7 @@ After building, use a Python environment with `dmgbuild==2.0.0` installed. These
 ```sh
 mkdir -p .build/release
 swift Tools/InstallerArt.swift
-dmgbuild -s Tools/dmg.py "Contour 1.2.0" ".build/release/Contour-1.2.0-$(uname -m).dmg"
+dmgbuild -s Tools/dmg.py "Contour 1.3.0" ".build/release/Contour-1.3.0-$(uname -m).dmg"
 ```
 
 ## Credits and licensing
