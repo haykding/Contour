@@ -144,6 +144,8 @@ Choose a target and change the controls under the graph. **Refit** highlights wh
 | Warm | Contour variation of Neutral with +4, +2, 0, −1 and −2 dB offsets at the five custom frequencies |
 | Custom | Click the pencil to set absolute target levels at 50, 250, 1000, 4000 and 12000 Hz. Levels interpolate on the logarithmic frequency scale and hold constant outside the anchors. |
 
+![Harman 2018 target and predicted HD 660S2 response with 20 filters](images/harman.png)
+
 **Strength** scales the difference in dB between the target and the measurement. At 0% the measured headphone response is left alone, with personal tone still available. At 100% the full regional strength settings apply.
 
 Open **Advanced → Limits** to set **Max boost** and **Max cut** independently. Both accept magnitudes from 0 to 15 dB. Max cut is optional and starts at 10 dB when enabled. Leave it unchecked to preserve the previous behavior. Click **Done**, then **Apply** or **Apply fit** to refit.
@@ -202,6 +204,10 @@ Regional strength interpolates on a log frequency scale. At 80% global strength 
 Select **Auto Flat** for the selected headphone correction, then adjust Bass, Mid and Treble under the graph. All three start at 0 dB. The controls work with any preset and leave its numbered filters unchanged. Bass and Treble use 120 Hz and 4 kHz shelves with Q 0.707. Mid uses a broad peaking filter with Q 0.8. Type a center frequency from 200 to 4000 Hz into the Mid field or use its 10 Hz stepper. The default is 1000 Hz. Each gain spans ±9 dB in 0.1 dB increments. The yellow predicted curve includes all three controls. Leave Auto preamp enabled to account for boosts.
 
 Click the chevron beside **Personal EQ** to expand the controls below the graph. Choose **Five bands** to edit frequency, gain and Q directly in each row. Collapse the editor to keep only the quick gain sliders. Hover over a band to see its individual response in cyan. The tick below each slider marks 0 dB. Double-click the slider to reset just that gain. **Reset** restores the selected layout’s defaults.
+
+![Five Personal EQ bands below the Warm target and predicted response](images/stereo-meters.png)
+
+*The spectrum and stereo levels are simulated. The sliders below the graph adjust the yellow predicted response.*
 
 **Parametric EQ** starts collapsed. Its band count stays visible and its filters keep processing audio. Expand it to edit the numbered filters, add a band or zero the gains. Scroll the lower controls to reach more rows while the graph stays in place. Contour remembers both sections independently across launches.
 

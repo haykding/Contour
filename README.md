@@ -8,9 +8,9 @@
 
 [Buy me a coffee](https://buymeacoffee.com/haykding)
 
-![Stereo meters alongside the HD 660S2 correction curve](docs/images/stereo-meters.png)
+![Contour with the Warm target, five Personal EQ bands and stereo meters](docs/images/stereo-meters.png)
 
-*HD 660S2 with 20-band Auto Flat and simulated spectrum and stereo levels. The amber bar shows limiter gain reduction.*
+*The dashed purple line shows the Warm target for the HD 660S2. The yellow line predicts the response after Auto Flat and Personal EQ. The spectrum and stereo meters use simulated audio.*
 
 ## New in Contour 1.3.1
 
