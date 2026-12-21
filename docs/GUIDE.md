@@ -62,7 +62,9 @@ The app processes the default stereo output through a private Core Audio tap. It
 
 ## Tuning
 
-Drag a numbered handle for frequency and gain, or type values and press Return. Click Q factor to switch to octaves. Higher Q narrows a peak. A notch rejects its center frequency and has no gain setting. Left and right curves appear in mint and orange when using single-channel filters. The plot shows the summed filter response before preamp. Handles show individual settings.
+Drag a numbered handle for frequency and gain, or type values and press Return. Click Q factor to switch to octaves. Higher Q narrows a peak. A notch rejects its center frequency and has no gain setting. Left and right curves appear in mint and cyan when using single-channel filters. The plot shows the summed filter response before preamp. Handles show individual settings.
+
+Click the **Auto** or **Manual** gain readout at the top right of the graph to open the preamp editor. Effective gain is the applied preamp plus any Match A/B adjustment, before filtering and limiting. If matching is reducing this slot, increasing manual gain can leave effective gain unchanged. Check the manual setting before turning off matching.
 
 Auto preamp estimates the maximum combined boost across both channels and subtracts it. It cannot guarantee transient peaks never clip.
 
@@ -101,36 +103,38 @@ Run `./build.sh` with Apple Command Line Tools to build and ad hoc sign the loca
 
 ## Reading the graph
 
-The horizontal axis is logarithmic. Each decade has grid lines at multiples 1 through 9. In Auto mode the relative dB scale on the left fits all visible EQ and headphone response curves. The scale stays fixed while dragging a filter handle and refits on release. The graph checkboxes change only what is drawn.
+Auto Flat opens with **Target** and **Predicted** visible. Measured presets without a fitted target show **Predicted** alone. EQ-only presets show **Combined EQ** because they lack the measurement needed for a prediction. Click a legend entry to toggle it. Hover to emphasize a visible curve. Option-click to isolate it and Option-click it again to restore your previous curves. Refitting the current calibration keeps your curve choices.
 
-- **Spectrum** overlays the final stereo output behind the curves while Live EQ is running. It uses a separate right-hand scale from −90 to 0 dBFS. The 8,192-frame Hann-windowed FFT displays peak bins with a brief decay. It measures digital output, not acoustic sound pressure or LUFS. It starts off, pauses when hidden and keeps only a rolling buffer in memory.
+The horizontal axis is logarithmic. Each decade has grid lines at multiples 1 through 9. In Auto mode the relative dB scale on the left fits all visible EQ and headphone response curves. The scale stays fixed while dragging a filter handle and refits on release. The legend changes only what is drawn. **Layers → Reset graph view** restores default curves, automatic scaling and visible meters, and hides the spectrum. It leaves your tuning unchanged.
+
+- **Layers → Spectrum analyzer** overlays the final stereo output behind the curves while Live EQ is running. It uses a separate right-hand scale from −90 to 0 dBFS. The 8,192-frame Hann-windowed FFT displays lightly smoothed bins with a brief decay. It measures digital output, not acoustic sound pressure or LUFS. It starts off, pauses when hidden and keeps only a rolling buffer in memory.
 - **Hover** over the graph to read the frequency and cursor gain. With Combined EQ enabled the second line shows the exact filter response there. Taller graphs include interpolated values for visible measurement, target and prediction curves.
 - **Y scale** switches between Auto and fixed zoom levels from ±3 to ±48 dB. Portions beyond the range are clipped. Choose Auto to bring every handle back into view.
 - **Expand** using the diagonal arrows to focus on the graph in full screen. Click again to restore the editor. If already in native full screen, expanding keeps the current space.
-- **Solo filter** or the **S** button beside an enabled band temporarily auditions just that filter, including its channel assignment. Other filters and tone controls are excluded. Its response drives the graph and headroom calculation. **End solo** restores the full chain. Choosing a preset, switching A/B, bypassing, stopping live processing, disabling or removing the soloed band also clears solo. Solo does not overwrite the preset.
+- **Layers → Solo filter** or the **S** button beside an enabled band temporarily auditions just that filter, including its channel assignment. Other filters and tone controls are excluded. Its response drives the graph and headroom calculation. **End solo** restores the full chain. Choosing a preset, switching A/B, bypassing, stopping live processing, disabling or removing the soloed band also clears solo. Solo does not overwrite the preset.
 
-- **Filters** shows the response of each enabled filter, shaded to zero. The numbers mark the frequency and programmed gain. A shelf reaches half its gain at the marked frequency.
-- **Combined EQ** shows the summed filter response before preamp in mint, with orange for the right channel when channels differ.
-- **HD 660S2 · Measured** shows the original uncorrected model measurement in white, independent of preset edits. It uses all 695 points of the [oratory1990 measurement published by AutoEq](https://github.com/jaakkopasanen/AutoEq/blob/master/measurements/oratory1990/data/over-ear/Sennheiser%20HD%20660S2.csv), from 20 to 19,955.54 Hz. Values are relative to approximately 0 dB at 1 kHz. Library presets with raw data use their own measurement.
+- **Layers → Individual filters** shows the response of each enabled filter, shaded to zero. The numbers mark the frequency and programmed gain. A shelf reaches half its gain at the marked frequency.
+- **Combined EQ** shows the summed filter response before preamp in mint, with cyan for the right channel when channels differ.
+- **Measured** shows the original uncorrected model measurement in white, independent of preset edits. It uses all 695 points of the [oratory1990 measurement published by AutoEq](https://github.com/jaakkopasanen/AutoEq/blob/master/measurements/oratory1990/data/over-ear/Sennheiser%20HD%20660S2.csv), from 20 to 19,955.54 Hz. Values are relative to approximately 0 dB at 1 kHz. Library presets with raw data use their own measurement.
 
 ## Stereo level meters
 
-Enable **Meters** beside **Spectrum** while Live EQ is on. The meters start hidden. Select **Post** to watch Contour’s final digital output or **Pre** to see the signal entering the limiter after EQ, preamp and comparison or bypass adjustments. Switching views leaves the audio unchanged.
+Meters are visible by default. Toggle **Layers → Stereo meters** to set your preference. **Layers → Meter settings** includes position, gain reduction and peak reset. Open **View → Stereo Meters** or choose **Stereo Meters** from Contour’s menu bar icon. Select **Post-limiter** to watch Contour’s final digital output or **Pre-limiter** to see the signal entering the limiter after EQ, preamp and comparison or bypass adjustments. Switching views leaves the audio unchanged.
 
 Each channel shows 300 ms RMS in solid color and sample peaks in lighter shading. The thin line holds the 8× true peak for two seconds. The numbers below L and R show the highest true peak in dBTP since reset. Red starts at −1 dB as an early warning.
 
 - **OVER** means a sample exceeded full scale before protection. Check Post to see how the limiter handled it.
 - **CLIP** means Contour clamped an output sample.
 - **TP!** means the estimated peak between samples exceeded 0 dBTP without a sample overload.
-- **GR** shows limiter gain reduction in dB. The amber bar grows downward to 12 dB. Hide it from the Pre/Post menu.
+- **GR** shows limiter gain reduction in dB. The amber bar grows downward to 12 dB. Hide it with **View → Stereo Meters → Gain reduction**.
 
 Click the meter or choose **Reset peaks** to clear the warnings and history for both views. If you often see CLIP or heavy gain reduction, lower the preamp and check the same passage again. These readings describe the digital signal inside Contour and cannot measure headphone listening volume.
 
 ## Auto Flat
 
-Choose **Auto Flat** to fit the selected measurement. The first new fit uses Flat, 100% strength and a 6 dB maximum boost. Older Auto Flat curves keep their original filters and show 15 dB as the available ceiling until refitted. **Restore previous** returns to the prior tuning.
+Choose **Auto Flat** to fit the selected measurement. The first new fit uses Flat, 100% strength and a 6 dB maximum boost. Older Auto Flat curves keep their original filters and show 15 dB as the available ceiling until refitted. The **Restore previous** arrow beside Calibrate returns to the prior tuning.
 
-Choose a target and change the controls under the graph. **Apply** replaces the numbered filters, keeps personal tone settings and enables automatic preamp. **Refit** repeats that calculation after manual edits. Save changes you want to keep before refitting. Use **Save as…** after applying to store a target and tuning together.
+Choose a target and change the controls under the graph. **Refit** highlights when edits are pending. It replaces the numbered filters, keeps personal tone settings and enables automatic preamp. **Refit** repeats that calculation after manual edits. Save changes you want to keep before refitting. Use **Save as…** after applying to store a target and tuning together.
 
 | Target | Reference |
 |---|---|
@@ -142,7 +146,7 @@ Choose a target and change the controls under the graph. **Apply** replaces the 
 
 **Strength** scales the difference in dB between the target and the measurement. At 0% the measured headphone response is left alone, with personal tone still available. At 100% the full regional strength settings apply.
 
-Open **Limits** to set **Max boost** and **Max cut** independently. Both accept magnitudes from 0 to 15 dB. Max cut is optional and starts at 10 dB when enabled. Leave it unchecked to preserve the previous behavior. Click **Done**, then **Apply** to refit.
+Open **Advanced → Limits** to set **Max boost** and **Max cut** independently. Both accept magnitudes from 0 to 15 dB. Max cut is optional and starts at 10 dB when enabled. Leave it unchecked to preserve the previous behavior. Click **Done**, then **Apply** or **Apply fit** to refit.
 
 - A boost limit of 6 and a cut limit of 10 constrain the combined automatic response to −10 through +6 dB.
 - Set boost to 0 for cuts only, or enable Max cut and set it to 0 for boosts only. Setting both to 0 removes automatic correction.
@@ -164,7 +168,7 @@ Select a headphone with a measurement using **⇧⌘H**, then choose **Calibrate
 - **Target designer** creates an editable approximation of the current reference. Drag a handle, double-click the graph to add a point, or enter exact Hz and dB values. Select **Remove** to delete the selected point. Use **Undo** or **Redo** for point edits. Custom targets support 2–32 points with straight segments on the log-frequency axis. Original five-point custom curves open with their existing anchors.
 - **Deviation** compares unweighted RMS error before and after fitting over identical measured frequencies within the selected range and the usable sample rate. The report uses the raw primary measurement even if the fit uses smoothing or consensus. Personal tone is shown separately. Current editor L/R values reflect the existing filters against the proposed target. All figures are digital predictions before preamp.
 
-Choose **Apply fit** to replace the numbered filters and enable automatic preamp. Personal tone stays separate. **Restore previous** returns to the prior tuning. Use **Save as** to store the calibration with a named preset. In the main editor, **2.0** reopens correction settings and the custom target pencil opens the designer. The original **Auto Flat** workflow remains available for uncalibrated profiles.
+Choose **Apply fit** to replace the numbered filters and enable automatic preamp. Personal tone stays separate. The **Restore previous** arrow beside Calibrate returns to the prior tuning. Use **Save as** to store the calibration with a named preset. In the main editor, **2.0** reopens correction settings and the custom target pencil opens the designer. The original **Auto Flat** workflow remains available for uncalibrated profiles.
 
 | Compare sources | Design a target |
 | --- | --- |
@@ -181,7 +185,7 @@ Reference IDs T1–T9 group AutoEq result target shapes after alignment at the g
 
 ### Advanced Auto Flat
 
-Click the mode button next to **Target**. Start with **Precise**, **Natural** or **Conservative**, then adjust the lower and upper limits in Hz, smoothing and six strength sliders. A changed combination displays **Custom**. **Cancel** leaves the current fit alone. **Apply** refits the active A/B slot using the selected target, global strength and both limits.
+Click **Advanced** beside Strength. Hover over it to check your mode and limits. Start with **Precise**, **Natural** or **Conservative**, then adjust the lower and upper limits in Hz, smoothing and six strength sliders. A changed combination displays **Custom**. **Cancel** leaves the current fit alone. **Apply** refits the active A/B slot using the selected target, global strength and both limits.
 
 | Mode | Correction range | Measurement smoothing | Strength at 30 / 120 / 600 / 2500 / 6000 / 12000 Hz |
 |---|---|---|---|
@@ -197,7 +201,11 @@ Regional strength interpolates on a log frequency scale. At 80% global strength 
 
 Select **Auto Flat** for the selected headphone correction, then adjust Bass, Mid and Treble under the graph. All three start at 0 dB. The controls work with any preset and leave its numbered filters unchanged. Bass and Treble use 120 Hz and 4 kHz shelves with Q 0.707. Mid uses a broad peaking filter with Q 0.8. Type a center frequency from 200 to 4000 Hz into the Mid field or use its 10 Hz stepper. The default is 1000 Hz. Each gain spans ±9 dB in 0.1 dB increments. The yellow predicted curve includes all three controls. Leave Auto preamp enabled to account for boosts.
 
-Click **Personal EQ…** and choose **Five bands**. This layout gives you five gain sliders below the graph. Reopen the editor to enter exact frequency, gain and Q. Use the 0.1 dB steppers for small changes. A higher Q narrows a bell or changes the transition of a shelf.
+Click the chevron beside **Personal EQ** to expand the controls below the graph. Choose **Five bands** to edit frequency, gain and Q directly in each row. Collapse the editor to keep only the quick gain sliders. Hover over a band to see its individual response in cyan. The tick below each slider marks 0 dB. Double-click the slider to reset just that gain. **Reset** restores the selected layout’s defaults.
+
+**Parametric EQ** starts collapsed. Its band count stays visible and its filters keep processing audio. Expand it to edit the numbered filters, add a band or zero the gains. Scroll the lower controls to reach more rows while the graph stays in place. Contour remembers both sections independently across launches.
+
+Use the 0.1 dB steppers for small changes. A higher Q narrows a bell or changes the transition of a shelf.
 
 | Band | Shape | Starting frequency from neutral |
 |---|---|---:|

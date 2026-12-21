@@ -38,7 +38,7 @@ struct SpectrumView:NSViewRepresentable {
             guard let window else {active(false);return}
             NotificationCenter.default.addObserver(self,selector:#selector(visibilityChanged),name:NSWindow.didChangeOcclusionStateNotification,object:window)
             wantsLayer=true
-            shape.fillColor=NSColor.systemTeal.withAlphaComponent(0.18).cgColor
+            shape.fillColor=NSColor.systemTeal.withAlphaComponent(0.11).cgColor
             shape.strokeColor=NSColor.systemTeal.withAlphaComponent(0.55).cgColor
             shape.lineWidth=1
             if shape.superlayer == nil {layer?.addSublayer(shape)}
@@ -64,7 +64,11 @@ struct SpectrumView:NSViewRepresentable {
             path.move(to:CGPoint(x:0,y:bounds.height+2))
             for i in bins.indices {
                 levels[i]=max(bins[i],levels[i]-1.5)
-                let height=CGFloat(min(1,max(0,-levels[i]/90)))
+            }
+            // Smooth adjacent display bins only. The FFT and meter taps stay untouched.
+            for i in levels.indices {
+                let level=0.15*levels[max(0,i-1)]+0.7*levels[i]+0.15*levels[min(i+1,levels.count-1)]
+                let height=CGFloat(min(1,max(0,-level/90)))
                 path.addLine(to:CGPoint(x:bounds.width*CGFloat(i)/CGFloat(bins.count-1),y:bounds.height*height))
             }
             path.addLine(to:CGPoint(x:bounds.width,y:bounds.height+2))
@@ -110,7 +114,7 @@ class HoverSurface:NSView {
         NSColor.white.withAlphaComponent(0.36).setStroke()
         cross.lineWidth=0.8
         cross.stroke()
-        var lines=[String(format:"%.1f Hz   %+.1f dB",hz,scale.db(p.y))]
+        var lines=[String(format:"%.1f Hz  ·  %+.1f dB",hz,scale.db(p.y))]
         if hz<=m.maxHz && m.showSum {
             let (l,r)=m.eqAt(hz)
             lines.append(abs(l-r)<0.005 ? String(format:"EQ  %+.2f dB",l):String(format:"L %+.1f  R %+.1f dB",l,r))
@@ -137,7 +141,7 @@ class HoverSurface:NSView {
             }
         }
         let text=lines.joined(separator:"\n") as NSString
-        let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.monospacedDigitSystemFont(ofSize:12,weight:.medium),.foregroundColor:NSColor.white]
+        let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.monospacedDigitSystemFont(ofSize:11,weight:.medium),.foregroundColor:NSColor.white]
         let size=text.size(withAttributes:attrs)
         let w=size.width+18,h=size.height+12
         let left=p.x+w+12<r.maxX ? p.x+12:p.x-w-12
@@ -148,51 +152,209 @@ class HoverSurface:NSView {
     }
 }
 
-struct PlotTools:View {
+enum GraphCurve:String,CaseIterable {
+    case target="Target", predicted="Predicted", measured="Measured", combined="Combined EQ"
+    var color:Color {
+        switch self {
+        case .target:return Color(red:0.79,green:0.62,blue:1)
+        case .predicted:return .yellow
+        case .measured:return .white.opacity(0.88)
+        case .combined:return mint
+        }
+    }
+    var flag:ReferenceWritableKeyPath<Model,Bool>{
+        switch self {
+        case .target:return \.showTarget
+        case .predicted:return \.showPrediction
+        case .measured:return \.showMeasured
+        case .combined:return \.showSum
+        }
+    }
+}
+
+struct GraphHeader:View {
     @ObservedObject var m:Model
     var body:some View {
-        HStack(spacing:9){
-            Toggle("Spectrum",isOn:$m.showSpectrum).toggleStyle(.checkbox)
-                .help("Live EQ output level from −90 to 0 dBFS on the right axis")
-            if m.showSpectrum {
-                Text(m.live ? "dBFS":"Requires Live EQ").foregroundStyle(.secondary)
-            }
-            Toggle("Meters",isOn:$m.showLevels).toggleStyle(.checkbox)
-                .help("Show stereo peak, RMS and true peak during Live EQ")
-            if m.showLevels {
-                Menu {
-                    Picker("Meter position",selection:$m.meterPre){
-                        Text("Pre-limiter").tag(true)
-                        Text("Post-limiter").tag(false)
-                    }
-                    Toggle("Gain reduction",isOn:$m.meterGR).disabled(!m.limiterEnabled)
-                    Button("Reset peaks"){resetLevels()}
-                } label:{Text(m.meterPre ? "Pre":"Post")}
-                    .frame(width:68).help("Meter position and gain reduction")
-            }
-            Spacer()
-            Menu {
-                Button("All filters"){m.solo(nil)}
-                ForEach(Array(m.profile.bands.enumerated()),id:\.element.id){i,b in
-                    Button("\(i+1) · \(Int(b.hz.rounded())) Hz · \(kinds[b.kind])"){m.solo(b.id)}
-                        .disabled(!b.enabled)
+        HStack(spacing:12){
+            Button(action:m.openLibrary){
+                HStack(spacing:7){
+                    Image(systemName:"headphones").foregroundStyle(mint)
+                    Text(Headphones.item(m.profile.headphoneID)?.model ?? "Sennheiser HD 660S2")
+                        .font(.headline).lineLimit(1).truncationMode(.middle)
+                    Image(systemName:"chevron.down").font(.caption).foregroundStyle(.secondary)
                 }
-            } label:{Text(m.soloIndex.map{"Solo \($0+1)"} ?? "Solo filter")}
-                .frame(width:108)
-                .disabled(m.profile.bands.isEmpty)
+            }.buttonStyle(.plain).help(m.measurementHelp+" · Headphone presets (⇧⌘H)")
+            Button("Calibrate"){m.openCalibration(.sources)}
+                .disabled(m.samples.isEmpty || m.soloID != nil)
+                .help("Compare sources, design a target and preview correction")
+            if m.isFlat {
+                Button{m.switchFlat()}label:{Image(systemName:"arrow.uturn.backward")}
+                    .help("Restore previous tuning").accessibilityLabel("Restore previous")
+            } else {
+                Button("Auto Flat"){m.switchFlat()}.disabled(m.samples.isEmpty)
+                    .help("Fit this measurement to a target")
+            }
+            Spacer(minLength:0)
+            if m.showPrediction && !m.samples.isEmpty {
+                Text(String(format:"RMS %.2f dB",m.rms)).monospacedDigit().foregroundStyle(.secondary)
+                    .help("Predicted deviation from the applied target before preamp")
+            }
+            if m.excess>0.05 {
+                Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    .help(String(format:"Possible clipping by %.1f dB. Recommended preamp %.1f dB.",m.excess,m.recommendedTrim))
+            }
+            Button{m.preampOpen.toggle()}label:{
+                HStack(spacing:6){
+                    Text(m.profile.auto ? "Auto":"Manual").foregroundStyle(.secondary)
+                    Text(String(format:"%+.1f dB",m.preamp)).monospacedDigit().foregroundStyle(mint)
+                    Image(systemName:"chevron.down").font(.caption)
+                }
+            }.help("Preamp and effective gain").accessibilityLabel("Preamp")
+                .popover(isPresented:$m.preampOpen){PreampEditor(m:m)}
+        }.padding(.horizontal,18).frame(height:32)
+    }
+}
+
+struct PreampEditor:View {
+    @ObservedObject var m:Model
+    func row(_ title:String,_ value:Double)->some View {
+        HStack{Text(title);Spacer();Text(String(format:"%+.2f dB",value)).monospacedDigit()}
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:12){
+            Text("Preamp").font(.title2.bold())
+            Picker("Mode",selection:Binding(get:{m.profile.auto},set:m.setAutomaticPreamp)){
+                Text("Automatic").tag(true)
+                Text("Manual").tag(false)
+            }.pickerStyle(.segmented).labelsHidden().disabled(m.soloID != nil)
+            if !m.profile.auto && m.soloID==nil {
+                HStack{
+                    Text("Manual gain")
+                    Spacer()
+                    NumberBox(value:$m.profile.trim,limits:-48...12,step:0.1).frame(width:100)
+                    Text("dB")
+                }
+            }
+            row("Applied preamp",m.preamp)
+            row("A/B adjustment",m.comparisonDB)
+            Divider()
+            row("Effective gain",m.playbackTrim).font(.headline).foregroundStyle(mint)
+            if m.bypassed {
+                Text("Bypass is active. These values describe the filtered signal.").foregroundStyle(.secondary)
+            } else if m.comparisonDB < -0.005 {
+                Text("Match A/B lowers this slot. Raising preamp may leave effective gain unchanged.").foregroundStyle(.orange)
+            }
+            row("Recommended preamp",m.recommendedTrim)
+            row("Extra headroom",m.headroom)
+            row("Auto reserve",m.reservedDB)
+            Label(m.limiterEnabled ? (m.truePeak ? "True Peak 8×":"Sample peak limiter"):"Limiter off",
+                  systemImage:m.limiterEnabled ? "checkmark.shield":"shield.slash")
+                .foregroundStyle(m.limiterEnabled ? mint:Color.secondary)
+        }.font(.callout).padding(18).frame(width:304).fixedSize(horizontal:false,vertical:true)
+        .environment(\.colorScheme,.dark).tint(mint)
+    }
+}
+
+// Sample modifiers at mouse-down, before SwiftUI schedules a button action.
+// Retain the normal NSButton path for keyboard and accessibility presses.
+struct LegendControl:NSViewRepresentable {
+    let curve:GraphCurve
+    let enabled:Bool
+    let select:(Bool)->Void
+    final class Button:NSButton {
+        var select:((Bool)->Void)?
+        private var isolate:Bool?
+        override func mouseDown(with event:NSEvent){
+            isolate=event.modifierFlags.contains(.option)
+        }
+        override func mouseUp(with event:NSEvent){
+            defer {isolate=nil}
+            guard let isolate,bounds.contains(convert(event.locationInWindow,from:nil)) else {return}
+            select?(isolate)
+        }
+        @objc func activateCurve(){select?(NSApp.currentEvent?.modifierFlags.contains(.option) ?? false)}
+    }
+    func makeNSView(context:Context)->Button {
+        let button=Button()
+        button.title=""
+        button.isBordered=false
+        button.isTransparent=true
+        button.target=button
+        button.action=#selector(Button.activateCurve)
+        return button
+    }
+    func updateNSView(_ button:Button,context:Context){
+        button.select=select
+        button.setAccessibilityLabel(curve.rawValue)
+        button.setAccessibilityValue(enabled ? "Visible":"Hidden")
+    }
+}
+
+struct PlotTools:View {
+    @ObservedObject var m:Model
+    func legend(_ curve:GraphCurve)->some View {
+        let enabled=m[keyPath:curve.flag]
+        let focused=m.emphasis==curve
+        return HStack(spacing:5){
+                Path{p in p.move(to:CGPoint(x:0,y:4));p.addLine(to:CGPoint(x:19,y:4))}
+                    .stroke(style:StrokeStyle(lineWidth:focused ? 3:2,lineCap:.round,dash:curve == .target ? [4,4]:[]))
+                    .frame(width:19,height:8)
+                Text(curve == .combined && m.soloID != nil && m.splitOutput ? "EQ":curve.rawValue)
+                if m.splitOutput && (curve == .combined || curve == .predicted) && enabled {
+                    Text("L").font(.caption2)
+                    Text("R").font(.caption2).foregroundStyle(curve == .combined ? Color.cyan:.pink)
+                }
+            }.foregroundStyle(enabled || focused ? curve.color:Color.secondary)
+                .frame(height:24).contentShape(Rectangle())
+        .accessibilityHidden(true)
+        .overlay {
+            LegendControl(curve:curve,enabled:enabled){isolate in
+                m.selectCurve(curve,isolate:isolate)
+            }
+        }
+        .help((curve == .measured ? m.measurementHelp+" · ":"")+"Click to toggle. Option-click to isolate or restore.")
+        .onHover{inside in
+            if inside {m.emphasis=curve}
+            else if m.emphasis==curve {m.emphasis=nil}
+        }
+        .onDisappear{if m.emphasis==curve {m.emphasis=nil}}
+    }
+    var body:some View {
+        HStack(spacing:m.soloID == nil ? 12:8){
+            if m.hasFit {legend(.target)}
+            if !m.samples.isEmpty {legend(.predicted);legend(.measured)}
+            else {Text("EQ only").foregroundStyle(.secondary)}
+            legend(.combined)
+            Spacer(minLength:0)
             if m.soloID != nil {
                 Button("End solo"){m.solo(nil)}.foregroundStyle(.orange)
             }
+            Menu {
+                Toggle("Spectrum analyzer",isOn:$m.showSpectrum)
+                Toggle("Stereo meters",isOn:$m.showLevels)
+                Toggle("Individual filters",isOn:$m.showFilters)
+                Divider()
+                Menu("Solo filter"){
+                    Button("All filters"){m.solo(nil)}
+                    ForEach(Array(m.profile.bands.enumerated()),id:\.element.id){i,b in
+                        Button("\(i+1) · \(Int(b.hz.rounded())) Hz · \(kinds[b.kind])"){m.solo(b.id)}
+                            .disabled(!b.enabled)
+                    }
+                }.disabled(m.profile.bands.isEmpty)
+                MeterOptions(m:m,title:"Meter settings")
+                Divider()
+                Button("Reset graph view"){m.resetGraph()}
+            }label:{Label("Layers",systemImage:"square.3.layers.3d")}.fixedSize()
             Divider().frame(height:16)
             Picker("Y scale",selection:$m.zoom) {
                 Text("Auto").tag(0)
                 ForEach([3,6,12,18,24,36,48],id:\.self){v in Text("±\(v) dB").tag(v)}
-            }.frame(width:144)
+            }.labelsHidden().frame(width:92).help("Vertical scale in dB")
             Button(action:m.toggleExpanded){
                 Image(systemName:m.expanded ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right")
             }.help(m.expanded ? "Exit full-screen graph":"Full-screen graph")
                 .accessibilityLabel(m.expanded ? "Exit full-screen graph":"Full-screen graph")
-        }.font(.callout).padding(.horizontal,18).frame(height:25)
+        }.font(.callout).padding(.horizontal,18).frame(height:26)
     }
 }
 
@@ -319,7 +481,7 @@ struct StereoMeterView:NSViewRepresentable {
                 text("GR",97,8,amber)
                 bar(97,9,top,bottom,.init(white:0.055,alpha:1))
                 bar(97,9,top,top+height*min(1,gain/12),amber)
-                text(String(format:"%.1f",gain),97,bottom+13,amber,9)
+                text(String(format:"%.1f",gain<0.05 ? 0:gain),97,bottom+13,amber,9)
             }
         }
     }

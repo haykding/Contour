@@ -139,7 +139,6 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:930,height:870),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView=view
         view.layoutSubtreeIfNeeded()
-        var popover:NSHostingView<PersonalEditor>?
         func trial(_ label:String,_ change:(Double)->Void){
             var model=[Double](),ui=[Double]()
             for i in 0..<36 {
@@ -148,8 +147,6 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
                     change(Double(i))
                     let u=CFAbsoluteTimeGetCurrent()
                     view.layoutSubtreeIfNeeded()
-                    popover?.layoutSubtreeIfNeeded()
-                    popover?.window?.displayIfNeeded()
                     window.displayIfNeeded()
                     if i>3 {
                         model.append((u-t)*1000)
@@ -175,10 +172,7 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         m.profile.toneSettings=five
         let gain=PersonalPanel(m:m).binding(1,\.gain,10)
         trial("five compact"){gain.wrappedValue=$0/10}
-        let host=NSHostingView(rootView:PersonalEditor(m:m))
-        let popup=NSWindow(contentRect:CGRect(origin:.zero,size:host.fittingSize),styleMask:[.borderless],backing:.buffered,defer:false)
-        popup.contentView=host
-        popover=host
+        m.editingPersonal=true
         trial("five editor"){gain.wrappedValue = -$0/10}
         m.toneEditing(false)
         checkQA(m.profile.toneSettings.personal?[1].gain == -3.5 && Profile.working==m.profile)
@@ -189,7 +183,7 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         try! image.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/qa-after-drag.png"))
     }
     if CommandLine.arguments.contains("--drag") {
-        // In-process AppKit events only. Exercise the actual popover and its
+        // In-process AppKit events only. Exercise the inline editor and its
         // tracking loop without moving the system pointer or opening audio.
         m.switchFlat()
         var tone=Tone()
@@ -202,6 +196,7 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         window.alphaValue=0
         window.orderBack(nil)
         host.layoutSubtreeIfNeeded()
+        m.parametricOpen=false
         m.editingPersonal=true
         RunLoop.main.run(until:Date(timeIntervalSinceNow:0.5))
         typealias Gain=PersonalGainSlider.Control
@@ -211,33 +206,60 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         }
         let sliders=NSApp.windows.compactMap{$0.contentView}.flatMap{controls($0)}
         checkQA(sliders.count==5)
-        for slider in sliders {
+        func fields(_ view:NSView)->[NSTextField]{
+            if let field=view as? NSTextField,field.isEditable {return [field]}
+            return view.subviews.flatMap{fields($0)}
+        }
+        func checkFields(){
+            RunLoop.main.run(until:Date(timeIntervalSinceNow:0.08))
+            let displayed=fields(sliders[0].window!.contentView!).map{try? format.parse($0.stringValue)}
+            let expected=m.profile.toneSettings.personalBands.flatMap{[$0.hz,$0.gain,$0.q]}
+            checkQA(displayed.count==15 && displayed.elementsEqual(expected.map{Optional($0)}))
+        }
+        for (index,slider) in sliders.enumerated() {
             let before=m.profile.toneSettings.personalBands.map{$0.gain}
-            let popup=slider.window!
-            checkQA(popup !== window && slider.isEnabled && slider.numberOfTickMarks==0)
-            func mouse(_ type:NSEvent.EventType,_ fraction:Double)->NSEvent {
+            let owner=slider.window!
+            checkQA(owner === window && slider.isEnabled && slider.numberOfTickMarks==0)
+            func mouse(_ type:NSEvent.EventType,_ fraction:Double,_ clicks:Int=1)->NSEvent {
                 let location=slider.convert(NSPoint(x:slider.bounds.width*fraction,y:slider.bounds.midY),to:nil)
-                return NSEvent.mouseEvent(with:type,location:location,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:popup.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)!
+                return NSEvent.mouseEvent(with:type,location:location,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:owner.windowNumber,context:nil,eventNumber:0,clickCount:clicks,pressure:1)!
             }
             var intermediate=Set<Double>()
-            popup.sendEvent(mouse(.leftMouseDown,0.5))
+            owner.sendEvent(mouse(.leftMouseDown,0.5))
             for step in 1...24 {
-                popup.sendEvent(mouse(.leftMouseDragged,0.5+Double(step)/80))
+                owner.sendEvent(mouse(.leftMouseDragged,0.5+Double(step)/80))
                 RunLoop.main.run(until:Date(timeIntervalSinceNow:0.008))
                 for (old,new) in zip(before,m.profile.toneSettings.personalBands.map({$0.gain})) where old != new {
                     intermediate.insert(new)
                 }
             }
-            popup.sendEvent(mouse(.leftMouseUp,0.85))
+            owner.sendEvent(mouse(.leftMouseUp,0.83+0.01*Double(index)))
+            checkFields()
             let after=m.profile.toneSettings.personalBands.map{$0.gain}
             let delta=zip(before,after).filter{$0 != $1}
             print("Distinct intermediate gains",intermediate.count,"final gains",after)
             checkQA(intermediate.count>=3 && delta.count==1 && delta[0].1>4 && !intermediate.contains(delta[0].1))
             checkQA(delta[0].1==(slider.doubleValue*10).rounded()/10 && Profile.working==m.profile)
+            if index==4 {
+                owner.sendEvent(mouse(.leftMouseDown,0.5,2))
+                owner.sendEvent(mouse(.leftMouseUp,0.5,2))
+                checkFields()
+                var expected=after
+                expected[index]=0
+                checkQA(m.profile.toneSettings.personalBands.map{$0.gain}==expected && Profile.working==m.profile)
+            }
         }
+        let panel=PersonalPanel(m:m)
+        panel.binding(0,\.gain,10).wrappedValue=3.5
+        panel.binding(1,\.gain,10).wrappedValue = -1.1
+        panel.binding(2,\.hz,1).wrappedValue=925
+        panel.binding(4,\.q,1000).wrappedValue=0.85
+        checkFields()
+        m.profile.toneSettings=tone
+        checkFields()
         m.editingPersonal=false
         window.orderOut(nil)
-        print("PASS: all five popover mouse drags, intermediate updates and release persistence.")
+        print("PASS: five inline drags, persistence and all 15 displayed fields after edits and reset.")
         return
     }
     if CommandLine.arguments.contains("--bench") {
@@ -280,6 +302,119 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         let url=URL(fileURLWithPath:".build/qa-\(name).png")
         try! image.representation(using:.png,properties:[:])!.write(to:url)
     }
+    if CommandLine.arguments.contains("--graph") {
+        m.switchFlat()
+        let initial=m.profile
+        let legend=NSHostingView(rootView:PlotTools(m:m).legend(.predicted))
+        let legendWindow=NSWindow(contentRect:CGRect(origin:.zero,size:legend.fittingSize),styleMask:.borderless,backing:.buffered,defer:false)
+        legendWindow.contentView=legend
+        legendWindow.alphaValue=0
+        legendWindow.orderBack(nil)
+        legend.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until:Date(timeIntervalSinceNow:0.1))
+        func clickLegend(_ flags:NSEvent.ModifierFlags){
+            for type:NSEvent.EventType in [.leftMouseDown,.leftMouseUp] {
+                let point=CGPoint(x:legend.bounds.midX,y:legend.bounds.midY)
+                let event=NSEvent.mouseEvent(with:type,location:point,modifierFlags:flags,timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:legendWindow.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)!
+                NSApp.sendEvent(event)
+            }
+            RunLoop.main.run(until:Date(timeIntervalSinceNow:0.05))
+        }
+        clickLegend(.option)
+        print("Option click",m.visibleCurves)
+        checkQA(m.visibleCurves==[.predicted])
+        clickLegend(.option)
+        checkQA(m.visibleCurves==[.target,.predicted])
+        clickLegend([])
+        checkQA(m.visibleCurves==[.target])
+        clickLegend([])
+        legendWindow.orderOut(nil)
+        checkQA(m.visibleCurves==[.target,.predicted])
+        m.selectCurve(.combined,isolate:false)
+        m.selectCurve(.measured,isolate:false)
+        let all=m.visibleCurves
+        checkQA(all.count==4)
+        m.showFilters=true
+        for curve in GraphCurve.allCases {
+            m.selectCurve(curve,isolate:true)
+            checkQA(m.visibleCurves==[curve] && !m.showFilters)
+        }
+        m.selectCurve(.combined,isolate:true)
+        checkQA(m.visibleCurves==all && m.showFilters)
+        m.zoom=12
+        m.showLevels=false
+        m.showSpectrum=true
+        m.resetGraph()
+        checkQA(m.zoom==0 && m.showLevels && !m.showSpectrum && !m.showFilters)
+        checkQA(m.visibleCurves==[.target,.predicted] && initial==m.profile)
+        let trim=m.preamp
+        m.setAutomaticPreamp(false)
+        checkQA(!m.profile.auto && m.preamp==trim)
+        m.profile.trim = -3
+        checkQA(m.playbackTrim == -3)
+        m.setAutomaticPreamp(true)
+        checkQA(m.preamp==trim)
+        m.openAdvanced()
+        m.fitDraft.limits.limit=2
+        m.fitDraft.limits.cutLimit=4
+        m.editingFit=false
+        checkQA(m.draft==m.applied)
+        m.openAdvanced()
+        checkQA(m.fitDraft.limits==m.applied)
+        m.fitDraft.limits.limit=3
+        m.fitDraft.limits.cutLimit=5
+        m.applyAdvanced()
+        checkQA(m.applied.limit==3 && m.applied.cutLimit==5)
+        m.showLevels=true
+        m.limiterEnabled=true
+        m.truePeak=true
+        m.live=true
+        m.showSpectrum=true
+        m.editingPersonal=true
+        var tone=Tone()
+        tone.personal=tone.personalBands
+        tone.usePersonal=true
+        m.profile.toneSettings=tone
+        snapshot("visual-meters-redesign",930,870)
+        m.visibleCurves=all
+        m.profile.bands[0].channel=1
+        m.solo(m.profile.bands[0].id)
+        m.emphasis = .predicted
+        snapshot("visual-split",845,695)
+        m.solo(nil)
+        m.live=false
+        print("PASS: legend, isolation, reset, preamp, advanced limit cancel/apply and split layout.")
+        return
+    }
+    if CommandLine.arguments.contains("--inline") {
+        m.switchFlat()
+        m.showLevels=true
+        m.parametricOpen=false
+        m.editingPersonal=false
+        snapshot("inline-simple",845,695)
+        m.editingPersonal=true
+        var t=Tone()
+        t.personal=t.personalBands
+        t.personal![0].gain=3.5
+        t.personal![1].gain=2.7
+        t.usePersonal=true
+        m.profile.toneSettings=t
+        m.hoveredTone=0
+        let saved=m.profile
+        checkQA(m.previewTone==t.personal![0])
+        snapshot("inline-small",845,695)
+        m.parametricOpen=true
+        snapshot("inline-both",930,870)
+        m.editingPersonal=false
+        m.hoveredTone=nil
+        snapshot("inline-compact",930,870)
+        checkQA(!load("inlinePersonal",true) && load("parametricOpen",false))
+        m.parametricOpen=false
+        checkQA(!load("parametricOpen",true) && m.profile==saved && m.previewTone==nil)
+        print("PASS: independent section preferences and non-destructive hover.")
+
+        return
+    }
     if CommandLine.arguments.contains("--levels") {
         var strip=StereoMeterView.Strip()
         strip.update(ChannelLevel(peak:1,power:0.01,truePeak:1,maximum:1,overload:0),1,0)
@@ -288,8 +423,12 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         checkQA(strip.hold==0 && strip.peak < -40)
         strip.update(ChannelLevel(),3.1,0.2)
         checkQA(strip.hold<0)
-        m.switchFlat()
+        checkQA(m.showLevels && !m.showMeasured && !m.showSum && !m.showFilters && m.showPrediction)
+        m.showLevels=false
+        checkQA(!load("showLevels",true))
         m.showLevels=true
+        m.switchFlat()
+        checkQA(m.showTarget && m.showPrediction && !m.showSum && !m.showMeasured && !m.showFilters)
         m.limiterEnabled=true
         m.truePeak=true
         m.live=true
@@ -773,13 +912,14 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
     checkQA(m.profile.processingBands.count==37 && m.curves.allSatisfy{max($0.0,$0.1)+m.preamp<0.0001})
     checkResponses()
     snapshot("personal",845,695)
-    let editorHost=NSHostingView(rootView:PersonalPanel(m:m).editor.environment(\.colorScheme,.dark).tint(mint))
-    let editorWindow=NSWindow(contentRect:CGRect(origin:.zero,size:editorHost.fittingSize),styleMask:[.borderless],backing:.buffered,defer:false)
-    editorWindow.contentView=editorHost
-    editorHost.layoutSubtreeIfNeeded()
-    let editorShot=editorHost.bitmapImageRepForCachingDisplay(in:editorHost.bounds)!
-    editorHost.cacheDisplay(in:editorHost.bounds,to:editorShot)
-    try! editorShot.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/qa-personal-editor.png"))
+    m.editingPersonal=true
+    m.parametricOpen=false
+    m.hoveredTone=1
+    snapshot("personal-editor",845,695)
+    m.hoveredTone=nil
+    m.parametricOpen=true
+    snapshot("both-panels",930,870)
+    m.editingPersonal=false
     m.profile.toneSettings.bypass=true
     checkResponses()
     m.profile.toneSettings=simple
@@ -958,6 +1098,7 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
     guard let noRaw=search.matches.first(where:{$0.offset==nil}) else {checkQA(false);return}
     m.choose(noRaw.profile);m.switchFlat()
     checkQA(m.samples.isEmpty && m.prediction.isEmpty && m.profile==noRaw.profile)
+    checkQA(m.showSum && !m.showPrediction && !m.showFilters && !m.showMeasured)
     snapshot("eqonly",845,695)
     m.switchSlot()
     checkQA(m.profile==fit && m.samples.count==695)

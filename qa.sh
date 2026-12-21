@@ -12,6 +12,8 @@ swiftc -target "$(uname -m)-apple-macosx${MACOSX_DEPLOYMENT_TARGET}" -g -O -D QA
 .build/QA.app/Contents/MacOS/Contour --qa
 .build/QA.app/Contents/MacOS/Contour --qa --bench
 .build/QA.app/Contents/MacOS/Contour --qa --drag
+.build/QA.app/Contents/MacOS/Contour --qa --inline
+.build/QA.app/Contents/MacOS/Contour --qa --graph
 .build/QA.app/Contents/MacOS/Contour --qa --match-ab
 .build/QA.app/Contents/MacOS/Contour --qa --levels
 clang++ -std=c++17 -fobjc-arc -fsanitize=address,undefined -fno-sanitize-recover=all -O1 RenderTests.mm -framework Foundation -framework Accelerate -framework CoreAudio -o .build/sanitized

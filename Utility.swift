@@ -132,6 +132,7 @@ struct StatusControls:View {
                 Button(p.name){m.choose(p)}
             }
         }
+        MeterOptions(m:m)
         OutputMenu(m:m)
         Divider()
         FileActions(m:m)
@@ -154,6 +155,24 @@ private struct BypassMatchingMenu:View {
     }
 }
 
+struct MeterOptions:View {
+    @ObservedObject var m:Model
+    var title="Stereo Meters"
+    var body:some View {
+        Menu(title){
+            Toggle("Show Meters",isOn:$m.showLevels)
+            Divider()
+            Picker("Meter position",selection:$m.meterPre){
+                Text("Pre-limiter").tag(true)
+                Text("Post-limiter").tag(false)
+            }.pickerStyle(.inline)
+            Divider()
+            Toggle("Gain reduction",isOn:$m.meterGR).disabled(!m.limiterEnabled)
+            Button("Reset peaks"){resetLevels()}.disabled(!m.showLevels || !m.live)
+        }
+    }
+}
+
 struct UtilityCommands:Commands {
     @ObservedObject var m:Model
     @Environment(\.openWindow) var openWindow
@@ -161,6 +180,9 @@ struct UtilityCommands:Commands {
         CommandGroup(after:.newItem){
             FileActions(m:m)
             Button("Export Equalizer APO…"){m.exportPreset(.apo)}.keyboardShortcut("e",modifiers:[.command,.shift])
+        }
+        CommandGroup(after:.toolbar){
+            MeterOptions(m:m)
         }
         CommandMenu("Audio"){
             Button("Headphone presets…"){openWindow(id:"editor");m.openLibrary()}.keyboardShortcut("h",modifiers:[.command,.shift])

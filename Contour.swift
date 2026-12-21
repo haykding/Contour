@@ -3,7 +3,7 @@ import SwiftUI
 import AppKit
 
 let mint = Color(red:0.36,green:0.92,blue:0.78)
-let colors:[Color] = [mint,.cyan,.blue,.indigo,.purple,.pink,.orange,.yellow,.green,.teal]
+let colors:[Color] = [mint,.cyan,.blue,.indigo,.purple,.pink,.teal,.brown,.green,.gray]
 let kinds = ["Peaking","Notch","Low shelf","High shelf"]
 let channels = ["Stereo","Left","Right"]
 let panel = Color(white:0.115)
@@ -377,6 +377,13 @@ class Model:ObservableObject {
     var playbackTrim:Double {preamp+comparisonDB}
     private var inactiveLevel:(rate:Double,reserve:Double,db:Double)?
     private var filterPeak=0.0
+    func setAutomaticPreamp(_ enabled:Bool){
+        guard soloID==nil,profile.auto != enabled else {return}
+        var next=profile
+        if !enabled {next.trim=max(-48,preamp)}
+        next.auto=enabled
+        profile=next
+    }
     var comparisonHelp:String {
         if soloID != nil {return "A/B matching is suspended while a filter is soloed."}
         if other == nil {return "Switch to "+otherName+" to create a second tuning. Matching lowers the louder side."}
@@ -476,7 +483,7 @@ class Model:ObservableObject {
         setMatchedBypass(bypassed ? 1:0)
     }
 
-    @Published var showLevels=load("showLevels",false) {
+    @Published var showLevels=load("showLevels",true) {
         didSet {save("showLevels",showLevels);enableLevels(showLevels ? 1:0)}
     }
     @Published var meterPre=load("meterPre",false) {didSet {save("meterPre",meterPre)}}
@@ -520,21 +527,70 @@ class Model:ObservableObject {
     private(set) var samples=HDMeasurement.samples
     private var loadedHeadphone:String?
     private var catalogProfile:Profile?
-    var measurementLabel:String {profile.headphoneID==nil ? "HD 660S2 · Measured":"Measured"}
     var measurementHelp:String {
         if let item=Headphones.item(profile.headphoneID){return item.model+" · "+item.source+" · "+item.fixture}
         return "HD 660S2 · oratory1990"
     }
-    @Published var showFilters = true
-    @Published var showMeasured = true
-    @Published var showSum = true
+    @Published var showFilters = false
+    @Published var showMeasured = false
+    @Published var showSum = false
     @Published var showPrediction = false
     var prediction = [(Double,Double)]()
     var rms = 0.0
     @Published var draft=Correction()
     @Published var showTarget=true
-    @Published var editingPersonal=false
-    @Published var editingLimits=false
+    @Published var editingPersonal=load("inlinePersonal",false) {
+        didSet {save("inlinePersonal",editingPersonal)}
+    }
+    @Published var parametricOpen=load("parametricOpen",false) {
+        didSet {save("parametricOpen",parametricOpen)}
+    }
+    @Published var hoveredTone:Int?
+    var previewTone:Band? {
+        let t=profile.toneSettings
+        guard let i=hoveredTone,soloID==nil,!t.bypass else {return nil}
+        if t.usePersonal {return t.personalBands[i]}
+        switch i {
+        case 0:return Band(hz:120,gain:t.bass,q:0.707,kind:2)
+        case 2:return Band(hz:t.midHz,gain:t.mid,q:0.8)
+        case 4:return Band(hz:4000,gain:t.treble,q:0.707,kind:3)
+        default:return nil
+        }
+    }
+    @Published var emphasis:GraphCurve?
+    @Published var preampOpen=false
+    private var isolation:(curve:GraphCurve,previous:Set<GraphCurve>,filters:Bool)?
+    var visibleCurves:Set<GraphCurve> {
+        get {Set(GraphCurve.allCases.filter{self[keyPath:$0.flag]})}
+        set {
+            for curve in GraphCurve.allCases where self[keyPath:curve.flag] != newValue.contains(curve) {
+                self[keyPath:curve.flag]=newValue.contains(curve)
+            }
+        }
+    }
+    func selectCurve(_ curve:GraphCurve,isolate:Bool){
+        if isolate {
+            if let saved=isolation,saved.curve==curve {
+                visibleCurves=saved.previous
+                showFilters=saved.filters
+                isolation=nil
+                return
+            }
+            isolation=(curve,isolation?.previous ?? visibleCurves,isolation?.filters ?? showFilters)
+            showFilters=false
+            visibleCurves=[curve]
+        } else {
+            isolation=nil
+            self[keyPath:curve.flag].toggle()
+        }
+    }
+    func resetGraph(){
+        defaultCurves()
+        if soloID != nil {showSum=true}
+        zoom=0
+        showSpectrum=false
+        showLevels=true
+    }
     @Published var editingTarget=false
     @Published var editingFit=false
     @Published var calibrating=false
@@ -545,10 +601,14 @@ class Model:ObservableObject {
     }
     let fitDraft=FitDraft()
     func openAdvanced(){
+        fitDraft.showingLimits=false
+        fitDraft.limits=draft
         fitDraft.tuning=draft.options
         editingFit=true
     }
     func applyAdvanced(){
+        draft.limit=fitDraft.limits.limit
+        draft.cutLimit=fitDraft.limits.cutLimit
         let options=fitDraft.tuning
         draft.advanced=options==FitOptions() ? nil:options
         editingFit=false
@@ -580,10 +640,7 @@ class Model:ObservableObject {
         if !newSession && !isFlat {next.name=profile.name}
         if draft.calibration==nil {save("correction",draft)}
         profile=next
-        showFilters=false
-        showTarget=true
-        showPrediction=true
-        showSum=true
+        if newSession {defaultCurves()}
         selected=profile.bands.first?.id
     }
     func adapted(_ source:Profile)->Profile {
@@ -595,15 +652,22 @@ class Model:ObservableObject {
         } else { copy.fitRate=nil }
         return copy
     }
+    private func defaultCurves(){
+        isolation=nil
+        emphasis=nil
+        showFilters=false
+        showMeasured=false
+        showTarget=hasFit
+        showPrediction = !samples.isEmpty
+        showSum=samples.isEmpty
+    }
     func choose(_ p:Profile){
         soloID=nil
         bypassed=false
         profile=adapted(p)
         draft=applied
         selected=profile.bands.first?.id
-        showFilters=profile.tone==nil && !hasFit
-        showPrediction = !showFilters && !samples.isEmpty
-        showTarget=true
+        defaultCurves()
     }
     func savePreset(_ title:String){
         let clean=title.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -710,10 +774,9 @@ class Model:ObservableObject {
         #endif
         refreshFit()
         draft=applied
-        showPrediction = !samples.isEmpty && (hasFit || profile.tone != nil)
-        showFilters = !showPrediction
         selected=profile.bands.first?.id
         update()
+        defaultCurves()
     }
     var maxHz:Double{min(24000,floor(rate*0.499))}
     private(set) var plotRevision=0
@@ -904,9 +967,12 @@ private struct GridKey:Equatable {
     let selection:UUID?
     let filters:Bool
     let measured:Bool
+    let emphasizeMeasurement:Bool
     let spectrum:Bool
 }
 struct Plot:View,Equatable {
+    let emphasized:GraphCurve?
+    let preview:Band?
     let m:Model
     let revision:Int
     let selection:UUID?
@@ -915,6 +981,8 @@ struct Plot:View,Equatable {
     let zoom:Int
     init(m:Model){
         self.m=m
+        emphasized=m.emphasis
+        preview=m.previewTone
         revision=m.plotRevision
         selection=m.selected
         layers=[m.showFilters,m.showSum,m.showMeasured,m.showPrediction,m.showTarget,m.showSpectrum,m.live]
@@ -922,7 +990,7 @@ struct Plot:View,Equatable {
         lock=m.dragAxis
     }
     static func ==(a:Self,b:Self)->Bool {
-        a.m === b.m && a.revision==b.revision && a.selection==b.selection && a.layers==b.layers && a.lock==b.lock && a.zoom==b.zoom
+        a.m === b.m && a.emphasized==b.emphasized && a.preview==b.preview && a.revision==b.revision && a.selection==b.selection && a.layers==b.layers && a.lock==b.lock && a.zoom==b.zoom
     }
     var body:some View{
         GeometryReader{geo in
@@ -941,7 +1009,7 @@ struct Plot:View,Equatable {
                 }
                 return path
             }
-            let key=GridKey(size:geo.size,axis:axis,revision:m.baseRevision,selection:m.selected,filters:m.showFilters,measured:m.showMeasured,spectrum:m.showSpectrum && m.live)
+            let key=GridKey(size:geo.size,axis:axis,revision:m.baseRevision,selection:m.selected,filters:m.showFilters,measured:m.showMeasured,emphasizeMeasurement:emphasized == .measured,spectrum:m.showSpectrum && m.live)
             let background=SectionView(key:key) {
                 Canvas{ctx,size in
                     func grid(_ a:CGPoint,_ b:CGPoint,_ opacity:Double){
@@ -957,7 +1025,7 @@ struct Plot:View,Equatable {
                             let f=base*Double(n)
                             guard f<=top else { break }
                             let major = n==1 || n==2 || n==5
-                            grid(CGPoint(x:x(f),y:18),CGPoint(x:x(f),y:18+h),n==1 ? 0.23 : major ? 0.15 : 0.075)
+                            grid(CGPoint(x:x(f),y:18),CGPoint(x:x(f),y:18+h),n==1 ? 0.23 : major ? 0.15 : 0.045)
                             if major {
                                 label(f>=1000 ? "\(Int(f/1000))k":"\(Int(f))",CGPoint(x:x(f),y:h+36))
                             }
@@ -965,7 +1033,7 @@ struct Plot:View,Equatable {
                     }
                     for i in axis.ticks {
                         let v=Double(i*axis.step)
-                        grid(CGPoint(x:44,y:y(v)),CGPoint(x:w+44,y:y(v)),i==0 ? 0.40:0.12)
+                        grid(CGPoint(x:44,y:y(v)),CGPoint(x:w+44,y:y(v)),i==0 ? 0.52:0.12)
                         label((v>0 ? "+":"")+"\(Int(v))",CGPoint(x:19,y:y(v)))
                     }
                     if key.spectrum {
@@ -993,7 +1061,7 @@ struct Plot:View,Equatable {
                             let a=CGPoint(x:x(pair.0),y:y(pair.1))
                             if i==0 {raw.move(to:a)} else {raw.addLine(to:a)}
                         }
-                        ctx.stroke(raw,with:.color(.white.opacity(0.88)),lineWidth:1.9)
+                        ctx.stroke(raw,with:.color(.white.opacity(0.88)),lineWidth:key.emphasizeMeasurement ? 3.6:1.9)
                     }
                 }
             }.equatable()
@@ -1011,7 +1079,7 @@ struct Plot:View,Equatable {
                         for side in 0...(split ? 1:0) {
                             let line=trace{side==0 ? m.curves[$0].0:m.curves[$0].1}
                             ctx.stroke(line,with:.color(.black.opacity(0.45)),lineWidth:4)
-                            ctx.stroke(line,with:.color(side==0 ? mint:.orange),lineWidth:2.4)
+                            ctx.stroke(line,with:.color(side==0 ? mint:.cyan),lineWidth:emphasized == .combined ? 4:2.4)
                         }
                     }
                     if m.showPrediction {
@@ -1024,7 +1092,7 @@ struct Plot:View,Equatable {
                                 if j==0 {line.move(to:a)} else {line.addLine(to:a)}
                             }
                             ctx.stroke(line,with:.color(.black.opacity(0.65)),lineWidth:4)
-                            ctx.stroke(line,with:.color(side==0 ? .yellow:.pink),lineWidth:2.2)
+                            ctx.stroke(line,with:.color(side==0 ? .yellow:.pink),lineWidth:emphasized == .predicted ? 4:2.2)
                         }
                     }
                     if m.hasFit && m.showTarget {
@@ -1033,7 +1101,20 @@ struct Plot:View,Equatable {
                             let a=CGPoint(x:x(HDMeasurement.samples[i].0),y:y(v))
                             if i==0 {target.move(to:a)} else {target.addLine(to:a)}
                         }
-                        ctx.stroke(target,with:.color(Color(red:0.79,green:0.62,blue:1)),style:StrokeStyle(lineWidth:2,dash:[6,4]))
+                        ctx.stroke(target,with:.color(GraphCurve.target.color),style:StrokeStyle(lineWidth:emphasized == .target ? 3.8:2,dash:[6,4]))
+                    }
+                    if let band=preview {
+                        let filter=band.filter(m.rate)
+                        let color=Color.cyan
+                        var line=trace{response(filter,m.frequencies[$0],m.rate)}
+                        ctx.stroke(line,with:.color(.black.opacity(0.65)),lineWidth:4)
+                        ctx.stroke(line,with:.color(color),lineWidth:2)
+                        line.addLine(to:CGPoint(x:x(m.maxHz),y:y(0)))
+                        line.addLine(to:CGPoint(x:x(10),y:y(0)))
+                        line.closeSubpath()
+                        ctx.fill(line,with:.color(color.opacity(0.18)))
+                        let point=CGPoint(x:x(band.hz),y:y(response(filter,band.hz,m.rate)))
+                        ctx.fill(Path(ellipseIn:CGRect(x:point.x-4,y:point.y-4,width:8,height:8)),with:.color(color))
                     }
                     guard m.showFilters else {return}
                     ctx=unclipped
@@ -1157,17 +1238,13 @@ struct BandTable:View,Equatable {
                 Spacer().frame(width:14)
             }.font(.system(size:12,weight:.medium)).foregroundStyle(.secondary).padding(.horizontal,14).frame(height:34)
             Divider()
-            ScrollViewReader{proxy in
-                ScrollView{
-                    LazyVStack(spacing:0){
-                        ForEach(Array(bands.enumerated()),id:\.element.id){i,b in
-                            row(i,Binding(get:{m.profile.bands.first{$0.id==b.id} ?? b},set:{new in
-                                if let j=m.profile.bands.firstIndex(where:{$0.id==new.id}){m.profile.bands[j]=new;m.selected=new.id}
-                            })).id(b.id)
-                            Divider()
-                        }
-                    }
-                }.onChange(of:selection){_,id in if let id {proxy.scrollTo(id)}}
+            LazyVStack(spacing:0){
+                ForEach(Array(bands.enumerated()),id:\.element.id){i,b in
+                    row(i,Binding(get:{m.profile.bands.first{$0.id==b.id} ?? b},set:{new in
+                        if let j=m.profile.bands.firstIndex(where:{$0.id==new.id}){m.profile.bands[j]=new;m.selected=new.id}
+                    })).id(b.id)
+                    Divider()
+                }
             }
         }.background(panel,in:RoundedRectangle(cornerRadius:12)).clipShape(RoundedRectangle(cornerRadius:12))
     }
@@ -1180,15 +1257,10 @@ private struct SectionView<Key:Equatable,Content:View>:View,Equatable {
     static func ==(a:Self,b:Self)->Bool {a.key==b.key}
     var body:some View {content()}
 }
-private struct LegendKey:Equatable {
-    let id:String?
-    let flags:[Bool]
-}
 private struct CorrectionKey:Equatable {
     let draft:Correction
     let pending:Bool
     let editing:Bool
-    let editingLimits:Bool
 }
 private struct HeaderKey:Equatable {
     let name:String
@@ -1288,6 +1360,8 @@ private struct OutputMeter:NSViewRepresentable {
 // Keep draft slider events local to the sheet. Only Apply runs the fitter.
 final class FitDraft:ObservableObject {
     @Published var tuning=FitOptions()
+    @Published var limits=Correction()
+    @Published var showingLimits=false
 }
 struct CorrectionLimits:View {
     @Binding var draft:Correction
@@ -1317,7 +1391,7 @@ struct CorrectionLimits:View {
             Text("Limits apply to the combined Auto Flat filters before preamp, personal tone and manual edits.")
                 .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal:false,vertical:true)
             HStack {
-                Text("Click Apply to refit.").font(.caption).foregroundStyle(.secondary)
+                Text("Apply the fit to use these limits.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Done",action:done)
             }
@@ -1336,6 +1410,10 @@ struct AdvancedFitEditor:View {
         VStack(alignment:.leading,spacing:15){
             HStack {
                 Text("Advanced Auto Flat").font(.title2.bold())
+                Button(edit.limits.limitsText){edit.showingLimits=true}
+                    .popover(isPresented:$edit.showingLimits){
+                        CorrectionLimits(draft:$edit.limits){edit.showingLimits=false}
+                    }
                 Spacer()
                 Text(tuning.preset?.rawValue ?? "Custom").foregroundStyle(mint)
             }
@@ -1492,6 +1570,11 @@ struct PersonalGainSlider:NSViewRepresentable {
         override func mouseDown(with event:NSEvent){
             guard isEnabled, let cell=cell as? NSSliderCell else {return}
             window?.makeFirstResponder(self)
+            if event.clickCount==2 {
+                doubleValue=0
+                write?(0)
+                return
+            }
             let x=convert(event.locationInWindow,from:nil).x
             let knob=cell.knobRect(flipped:isFlipped)
             let onKnob=(knob.minX...knob.maxX).contains(x)
@@ -1554,9 +1637,22 @@ struct PersonalGainSlider:NSViewRepresentable {
     }
 }
 
-struct PersonalEditor:View {
-    @ObservedObject var m:Model
-    var body:some View {PersonalPanel(m:m).editor}
+private struct PanelToggle:View {
+    let title:String
+    @Binding var open:Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body:some View {
+        Button {
+            withAnimation(reduceMotion ? nil:.easeInOut(duration:0.18)){open.toggle()}
+        } label:{
+            HStack(spacing:8){
+                Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(mint)
+                    .rotationEffect(.degrees(open ? 90:0)).frame(width:12)
+                Text(title).font(.headline)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityValue(open ? "Expanded":"Collapsed")
+        .help((open ? "Collapse ":"Expand ")+title)
+    }
 }
 
 // Five-band settings stay with the profile. Switching layouts recalls each
@@ -1578,64 +1674,54 @@ struct PersonalPanel:View {
             if !m.samples.isEmpty && !m.showPrediction {m.showPrediction=true}
         })
     }
-    // The binding rounds to 0.1 dB. Specifying a SwiftUI step also creates
-    // 181 native tick marks, which crowd the track and slow down redraws.
-    func slider(_ i:Int)->some View {
-        Slider(value:binding(i,\.gain,10),in:-9...9,onEditingChanged:m.toneEditing)
-            .accessibilityLabel(names[i]+" gain")
+    func slider(_ gain:Binding<Double>,_ label:String)->some View {
+        PersonalGainSlider(gain:gain,label:label+" gain",editing:m.toneEditing)
+            .frame(maxWidth:.infinity).frame(height:22)
+            .overlay(alignment:.bottom){
+                Rectangle().fill(.white.opacity(0.42)).frame(width:1,height:5).allowsHitTesting(false)
+            }.help("Double-click to reset "+label+" to 0 dB")
+    }
+    func hover(_ i:Int,_ inside:Bool){
+        if inside {m.hoveredTone=i}
+        else if m.hoveredTone==i {m.hoveredTone=nil}
+    }
+    var layoutPicker:some View {
+        Picker("Layout",selection:Binding(get:{tone.usePersonal},set:{enabled in
+            var next=tone
+            if enabled && next.personal == nil {next.personal=next.personalBands}
+            next.usePersonal=enabled
+            m.hoveredTone=nil
+            m.profile.toneSettings=next
+        })){
+            Text("Simple").tag(false)
+            Text("Five bands").tag(true)
+        }.pickerStyle(.segmented).labelsHidden().frame(width:196)
     }
     var editor:some View {
-        VStack(alignment:.leading,spacing:14){
-            HStack{
-                Text("Personal EQ").font(.title2.bold())
-                Spacer()
-                Picker("Layout",selection:Binding(get:{tone.usePersonal},set:{enabled in
-                    var next=tone
-                    if enabled && next.personal == nil {next.personal=next.personalBands}
-                    next.usePersonal=enabled
-                    m.profile.toneSettings=next
-                })){
-                    Text("Simple").tag(false)
-                    Text("Five bands").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().frame(width:210)
-            }
-            Text("Each layout remembers its own settings. Only the selected layout plays.").foregroundStyle(.secondary)
-            Grid(horizontalSpacing:14,verticalSpacing:10){
+        let bands=tone.personalBands
+        return Grid(horizontalSpacing:16,verticalSpacing:2){
+            GridRow {
+                Text("Band");Text("Shape");Text("Hz");Text("Gain");Text("dB");Text("Q")
+            }.font(.callout).foregroundStyle(.secondary)
+            ForEach(0..<5,id:\.self){i in
+                let band=bands[i]
                 GridRow {
-                    Text("Band");Text("Shape");Text("Hz");Text("Gain");Text("dB");Text("Q")
-                }.foregroundStyle(.secondary)
-                ForEach(0..<5,id:\.self){i in
-                    let band=tone.personalBands[i]
-                    GridRow {
-                        Text(names[i]).gridColumnAlignment(.leading)
-                        Text(i==0 ? "Low shelf":i==4 ? "High shelf":"Bell").foregroundStyle(.secondary)
-                        SectionView(key:band.hz){
-                            NumberBox(value:binding(i,\.hz,1),limits:20...20000,step:1).frame(width:90)
-                        }.equatable()
-                        PersonalGainSlider(gain:binding(i,\.gain,10),label:names[i]+" gain",editing:m.toneEditing)
-                            .frame(width:120,height:24)
-                        SectionView(key:band.gain){
-                            NumberBox(value:binding(i,\.gain,10),limits:-9...9,step:0.1).frame(width:74)
-                        }.equatable()
-                        SectionView(key:band.q){
-                            NumberBox(value:binding(i,\.q,1000),limits:0.1...10,step:0.01).frame(width:78)
-                        }.equatable()
-                    }
-                }
-            }.disabled(!tone.usePersonal)
-            HStack{
-                Button("Reset five bands"){
-                    var next=tone
-                    next.personal=Tone().personalBands
-                    m.profile.toneSettings=next
-                }.disabled(!tone.usePersonal)
-                Spacer()
-                Button(tone.bypass ? "Enable tone":"Bypass tone"){m.profile.toneSettings.bypass.toggle()}
-                Button("Done"){m.editingPersonal=false}.keyboardShortcut(.defaultAction)
+                    Text(names[i]).font(.headline).gridColumnAlignment(.leading)
+                        .foregroundStyle(m.hoveredTone==i ? Color.cyan:.primary)
+                    Text(i==0 ? "Low shelf":i==4 ? "High shelf":"Bell").foregroundStyle(.secondary)
+                    SectionView(key:band.hz){
+                        NumberBox(value:binding(i,\.hz,1),limits:20...20000,step:1).frame(width:98)
+                    }.equatable()
+                    slider(binding(i,\.gain,10),names[i])
+                    SectionView(key:band.gain){
+                        NumberBox(value:binding(i,\.gain,10),limits:-9...9,step:0.1).frame(width:80)
+                    }.equatable()
+                    SectionView(key:band.q){
+                        NumberBox(value:binding(i,\.q,1000),limits:0.1...10,step:0.01).frame(width:86)
+                    }.equatable()
+                }.contentShape(Rectangle()).onHover{hover(i,$0)}
             }
-        }.padding(20).fixedSize().background(Color(white:0.085))
-            .environment(\.colorScheme,.dark).preferredColorScheme(.dark).tint(mint)
-            .disabled(m.soloID != nil)
+        }
     }
     func toneControl(_ title:String,_ frequency:String?,_ key:WritableKeyPath<Tone,Double>)->some View {
         let gain=Binding<Double>(get:{m.profile.toneSettings[keyPath:key]},set:{value in
@@ -1666,64 +1752,105 @@ struct PersonalPanel:View {
                 }
             }.frame(height:25)
             HStack(spacing:6){
-                Slider(value:gain,in:-9...9,onEditingChanged:m.toneEditing)
-                    .accessibilityLabel(title)
-                    .accessibilityValue(String(format:"%.1f dB",gain.wrappedValue))
-                    .overlay(alignment:.bottom){Rectangle().fill(.secondary).frame(width:1,height:4).allowsHitTesting(false)}
+                slider(gain,title)
                 NumberBox(value:gain,limits:-9...9,step:0.1).frame(width:75)
                 Text("dB").foregroundStyle(.secondary)
             }
         }.frame(maxWidth:.infinity)
     }
-    var body:some View {
-        HStack(spacing:10){
+    var compact:some View {
+        HStack(spacing:14){
             if tone.usePersonal {
+                let bands=tone.personalBands
                 ForEach(0..<5,id:\.self){i in
-                    let band=tone.personalBands[i]
-                    SectionView(key:band){
-                        VStack(spacing:6){
-                            HStack(spacing:3){
-                                Text(names[i]).font(.callout.bold())
-                                Spacer(minLength:0)
-                                Text(String(format:"%+.1f",band.gain)).monospacedDigit().foregroundStyle(mint)
-                            }
-                            slider(i)
-                        }.help("\(Int(band.hz)) Hz · Gain in dB")
-                    }.equatable()
+                    let band=bands[i]
+                    VStack(spacing:2){
+                        HStack{
+                            Text(names[i]).font(.callout.bold())
+                            Spacer()
+                            Text(String(format:"%+.1f",band.gain)).monospacedDigit().foregroundStyle(mint)
+                        }
+                        slider(binding(i,\.gain,10),names[i])
+                    }.contentShape(Rectangle()).onHover{hover(i,$0)}
                 }
             } else {
-                SectionView(key:tone.bass){toneControl("Bass","120 Hz",\.bass)}.equatable()
-                Divider().frame(height:48)
-                SectionView(key:[tone.mid,tone.midHz]){toneControl("Mid",nil,\.mid)}.equatable()
-                Divider().frame(height:48)
-                SectionView(key:tone.treble){toneControl("Treble","4 kHz",\.treble)}.equatable()
+                toneControl("Bass","120 Hz",\.bass).onHover{hover(0,$0)}
+                Divider().frame(height:44)
+                toneControl("Mid",nil,\.mid).onHover{hover(2,$0)}
+                Divider().frame(height:44)
+                toneControl("Treble","4 kHz",\.treble).onHover{hover(4,$0)}
             }
-            Divider().frame(height:48)
-            VStack(spacing:6){
-                SectionView(key:m.editingPersonal){
-                    Button("Personal EQ…"){m.editingPersonal=true}
-                        .popover(isPresented:$m.editingPersonal){PersonalEditor(m:m)}
-                }.equatable()
-                HStack(spacing:4){
-                    Button(tone.bypass ? "Enable tone":"Bypass tone"){
-                        m.profile.toneSettings.bypass.toggle()
-                        m.showPrediction = !m.samples.isEmpty
-                    }
-                    Button {
-                        var next=tone
-                        if next.usePersonal {next.personal=Tone().personalBands}
-                        else {next.bass=0;next.mid=0;next.midHz=1000;next.treble=0}
-                        next.bypass=false
-                        m.profile.toneSettings=next
-                    } label:{Image(systemName:"arrow.counterclockwise")}.help("Reset current tone layout")
-                }.disabled(m.profile.tone == nil)
-            }.fixedSize()
-        }.padding(.horizontal,14).frame(height:78).background(panel,in:RoundedRectangle(cornerRadius:12))
+        }
+    }
+    var body:some View {
+        VStack(spacing:8){
+            HStack(spacing:12){
+                PanelToggle(title:"Personal EQ",open:$m.editingPersonal)
+                if m.editingPersonal {layoutPicker}
+                else {Text(tone.usePersonal ? "Five bands":"Simple").foregroundStyle(.secondary)}
+                Spacer()
+                Button(tone.bypass ? "Enable tone":"Bypass tone"){
+                    m.profile.toneSettings.bypass.toggle()
+                    m.showPrediction = !m.samples.isEmpty
+                }.disabled(m.profile.tone==nil)
+                Button {
+                    var next=tone
+                    if next.usePersonal {next.personal=Tone().personalBands}
+                    else {next.bass=0;next.mid=0;next.midHz=1000;next.treble=0}
+                    next.bypass=false
+                    m.profile.toneSettings=next
+                } label:{Label("Reset",systemImage:"arrow.counterclockwise")}
+                .help("Reset current tone layout")
+            }
+            if m.editingPersonal && tone.usePersonal {editor.transition(.opacity)}
+            else {compact.transition(.opacity)}
+        }.padding(.horizontal,14).padding(.vertical,8)
+        .background(panel,in:RoundedRectangle(cornerRadius:12))
+        .onDisappear {m.hoveredTone=nil}
+        .onChange(of:m.editingPersonal){m.hoveredTone=nil}
     }
 }
 
 struct Editor:View {
     @ObservedObject var m:Model
+    private var controls:some View {
+        ScrollViewReader{proxy in
+            ScrollView{
+                VStack(spacing:10){
+                    PersonalPanel(m:m).disabled(m.soloID != nil).id("personal")
+                    VStack(spacing:8){
+                        HStack{
+                            PanelToggle(title:"Parametric EQ",open:$m.parametricOpen)
+                            Text(m.profile.bands.count==1 ? "1 band":"\(m.profile.bands.count) bands").foregroundStyle(.secondary)
+                            Spacer()
+                            if m.parametricOpen {
+                                Button("Zero gains"){
+                                    var p=m.profile
+                                    for i in p.bands.indices {
+                                        p.bands[i].gain=0
+                                        if p.bands[i].kind==1 {p.bands[i].enabled=false}
+                                    }
+                                    m.profile=p
+                                }
+                                Button{m.add()}label:{Label("Add band",systemImage:"plus")}.disabled(m.profile.bands.count>=32)
+                            }
+                        }.padding(.horizontal,14).frame(height:26)
+                        if m.parametricOpen {
+                            BandTable(m:m,bands:m.profile.bands,selection:m.selected,octaves:m.octaves,solo:m.soloID,ceiling:m.maxHz)
+                                .equatable().transition(.opacity)
+                        }
+                    }.padding(.vertical,5).background(panel,in:RoundedRectangle(cornerRadius:12))
+                    .id("parametric")
+                }
+            }.onChange(of:m.selected){_,id in
+                if m.parametricOpen,let id {proxy.scrollTo(id)}
+            }.onChange(of:m.parametricOpen){_,open in
+                proxy.scrollTo(open ? "parametric":"personal",anchor:.top)
+            }.onChange(of:m.editingPersonal){_,open in
+                proxy.scrollTo("personal",anchor:.top)
+            }
+        }
+    }
     var header:some View {
         HStack(spacing:8){
             Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:36,height:36).accessibilityHidden(true)
@@ -1770,9 +1897,10 @@ struct Editor:View {
     }
     var correctionPanel:some View {
         HStack(spacing:7) {
+            Text("Auto Flat").font(.headline)
             Picker("Target",selection:$m.draft.target){
                 ForEach(TargetCurve.allCases,id:\.self){t in Text(t == .harman && m.draft.calibration != nil ? "Fixture":t.rawValue).tag(t)}
-            }.frame(width:168)
+            }.labelsHidden().frame(width:120)
             if m.draft.target == .custom {
                 Button {if m.draft.calibration != nil {m.openCalibration(.design)} else {m.editingTarget=true}} label:{Image(systemName:"pencil")}
                     .help("Edit custom target")
@@ -1790,108 +1918,54 @@ struct Editor:View {
                         }.padding()
                     }
             }
-            Button {
-                if m.draft.calibration != nil {m.openCalibration(.fit)} else {m.openAdvanced()}
-            } label:{
-                Label(m.draft.calibration != nil ? "2.0" : (m.draft.options.preset?.rawValue ?? "Custom"),systemImage:"slider.horizontal.3")
-            }.fixedSize().help("Advanced Auto Flat · range, smoothing and regional strength")
-                .accessibilityLabel("Advanced Auto Flat")
+            Divider().frame(height:16).padding(.horizontal,4)
             Text("Strength")
             Slider(value:Binding(get:{m.draft.strength},set:{if m.draft.strength != $0.rounded() {m.draft.strength=$0.rounded()}}),in:0...100).accessibilityLabel("Correction strength")
             Text("\(Int(m.draft.strength.rounded()))%").monospacedDigit().frame(width:37)
             Divider().frame(height:20)
-            Button(m.draft.limitsText){m.editingLimits=true}
-                .monospacedDigit().fixedSize()
-                .help("Set maximum boost and cut for the combined Auto Flat filters.")
-                .popover(isPresented:$m.editingLimits){
-                    CorrectionLimits(draft:$m.draft){m.editingLimits=false}
-                }
+            Button {
+                if m.draft.calibration != nil {m.openCalibration(.fit)} else {m.openAdvanced()}
+            } label:{Label("Advanced",systemImage:"slider.horizontal.3")}
+                .fixedSize().help("Mode: "+(m.draft.options.preset?.rawValue ?? "Custom")+" · "+m.draft.limitsText)
+                .accessibilityLabel("Advanced Auto Flat")
             Button {m.applyCorrection()} label:{
-                Text(m.pending ? "Apply":"Refit").fontWeight(.semibold)
+                Text("Refit").fontWeight(.semibold)
                     .frame(width:60,height:26)
-                    .foregroundStyle(m.pending ? Color.black:mint)
-                    .background(m.pending ? mint:mint.opacity(0.13),in:RoundedRectangle(cornerRadius:6))
+                    .foregroundStyle(m.pending ? Color.black:Color.primary)
+                    .background(m.pending ? mint:Color.white.opacity(0.055),in:RoundedRectangle(cornerRadius:6))
             }
                 .help("Replace the numbered filters, retain personal tone and enable automatic preamp.")
                 .buttonStyle(.plain)
         }.font(.callout).padding(.horizontal,16).frame(height:38)
     }
-    var body:some View{
-        VStack(spacing:14){
-            SectionView(key:HeaderKey(name:m.profile.name,saved:m.saved,dirty:m.dirty,pending:m.hasFit && m.pending,live:m.live,usingB:m.usingB,hasOther:m.other != nil,confirmCopy:m.confirmCopy,bypassed:m.bypassed)){header}.equatable()
-            VStack(spacing:6){
-                HStack{
-                    Button(action:m.openLibrary){Image(systemName:"headphones")}
-                        .help("Headphone presets (⇧⌘H)").accessibilityLabel("Headphone presets")
-                    Text(Headphones.item(m.profile.headphoneID)?.model ?? "Frequency response").font(.headline).lineLimit(1).help(m.measurementHelp)
-                    if m.splitOutput {Text("● L").foregroundStyle(mint);Text("● R").foregroundStyle(.orange)}
-                    Button {m.openCalibration(.sources)} label:{
-                        Label("Calibrate",systemImage:"waveform.path.ecg").foregroundStyle(m.applied.calibration == nil ? Color.primary:mint)
-                    }.disabled(m.samples.isEmpty || m.soloID != nil).help("Advanced Auto Flat 2.0 · compare sources, design a target and preview correction")
-                    Button(m.isFlat ? "Restore previous" : "Auto Flat") {m.switchFlat()}
-                        .disabled(m.samples.isEmpty)
-                        .help("Fit the selected headphone measurement to a target. Restore previous returns to your last settings.")
-                    Spacer()
-                    if m.showPrediction && !m.samples.isEmpty {
-                        Text(String(format:"%.2f dB RMS",m.rms)).monospacedDigit().foregroundStyle(.yellow)
-                            .help("Predicted deviation from the applied target, averaged across measured frequencies and both channels, before preamp")
-                    }
-                    if m.excess>0.05 {
-                        Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)
-                            .help(String(format:"Possible clipping by %.1f dB. Enable Auto or set preamp to %.1f dB or lower.",m.excess,m.recommendedTrim))
-                    }
-                    Text("Preamp").foregroundStyle(.secondary)
-                    if m.profile.auto || m.soloID != nil {Text(String(format:"%.1f dB",m.preamp)).monospacedDigit().foregroundStyle(mint)}
-                    else {NumberBox(value:$m.profile.trim,limits:-48...12,step:0.1).frame(width:80);Text("dB")}
-                    Toggle("Auto",isOn:Binding(get:{m.profile.auto},set:{v in if !v {m.profile.trim=max(-48,m.preamp)};m.profile.auto=v})).toggleStyle(.checkbox)
-                }.padding(.horizontal,18).frame(height:32)
-                SectionView(key:LegendKey(id:m.profile.headphoneID,flags:[m.showFilters,m.showSum,m.showMeasured,m.hasFit,m.showTarget,m.showPrediction])) {
-                    HStack(spacing:18) {
-                        Toggle("Filters",isOn:$m.showFilters)
-                            .help("Individual band shapes in the colors of their numbered handles")
-                        Toggle("Combined EQ",isOn:$m.showSum).foregroundStyle(mint)
-                            .help("Combined filters before preamp")
-                        if m.samples.isEmpty {
-                            Text("EQ only · no measurement").foregroundStyle(.secondary)
-                        } else {
-                            Toggle(m.measurementLabel,isOn:$m.showMeasured).help(m.measurementHelp)
-                        }
-                        if m.hasFit {
-                            Toggle("Target",isOn:$m.showTarget).foregroundStyle(Color(red:0.79,green:0.62,blue:1))
-                                .help("Dashed line shows the applied full-strength target before personal tone controls.")
-                        }
-                        Spacer()
-                        if !m.samples.isEmpty {
-                            Toggle("Predicted",isOn:$m.showPrediction).foregroundStyle(.yellow)
-                                .help("Selected measurement plus EQ before preamp. Yellow for left, pink for right when split.")
-                        }
-                        Text("dB  /  Hz · Log").foregroundStyle(.secondary)
-                    }.toggleStyle(.checkbox).font(.callout).padding(.horizontal,18)
-                }.equatable()
-                PlotTools(m:m)
-                HStack(spacing:0){
-                    Plot(m:m).equatable()
-                    if m.showLevels {
-                        let gr=m.limiterEnabled && m.meterGR
-                        StereoMeterView(live:m.live,pre:m.meterPre,reduction:gr)
-                            .frame(width:gr ? 111:84).padding(.trailing,12)
-                    }
+    private var graph:some View {
+        VStack(spacing:6){
+            GraphHeader(m:m)
+            PlotTools(m:m)
+            HStack(spacing:0){
+                Plot(m:m).equatable()
+                if m.showLevels {
+                    let gr=m.limiterEnabled && m.meterGR
+                    Divider().padding(.vertical,10).padding(.trailing,4)
+                    StereoMeterView(live:m.live,pre:m.meterPre,reduction:gr)
+                        .frame(width:gr ? 111:84).padding(.trailing,12)
                 }
-                if m.hasFit && !m.expanded {
-                    SectionView(key:CorrectionKey(draft:m.draft,pending:m.pending,editing:m.editingTarget,editingLimits:m.editingLimits)){correctionPanel}.equatable()
-                }
-            }.padding(.vertical,10).background(panel,in:RoundedRectangle(cornerRadius:12)).frame(minHeight:m.hasFit ? 324:282,idealHeight:373,maxHeight:m.expanded ? .infinity:(m.hasFit ? 443:396))
-            if !m.expanded {
-            SectionView(key:m.profile.tone){PersonalPanel(m:m)}.equatable().disabled(m.soloID != nil)
-            HStack{
-                Text("Parametric EQ").font(.headline)
-                Text(m.profile.bands.count==1 ? "1 band":"\(m.profile.bands.count) bands").foregroundStyle(.secondary)
-                Spacer()
-                Button("Zero gains"){var p=m.profile;for i in p.bands.indices{p.bands[i].gain=0;if p.bands[i].kind==1{p.bands[i].enabled=false}};m.profile=p}
-                Button{m.add()}label:{Label("Add band",systemImage:"plus")}.disabled(m.profile.bands.count>=32)
             }
-            BandTable(m:m,bands:m.profile.bands,selection:m.selected,octaves:m.octaves,solo:m.soloID,ceiling:m.maxHz)
-                .equatable().frame(minHeight:118)
+            if m.hasFit && !m.expanded {
+                SectionView(key:CorrectionKey(draft:m.draft,pending:m.pending,editing:m.editingTarget)){correctionPanel}.equatable()
+            }
+        }.padding(.vertical,10).background(panel,in:RoundedRectangle(cornerRadius:12))
+    }
+    var body:some View{
+        VStack(spacing:9){
+            SectionView(key:HeaderKey(name:m.profile.name,saved:m.saved,dirty:m.dirty,pending:m.hasFit && m.pending,live:m.live,usingB:m.usingB,hasOther:m.other != nil,confirmCopy:m.confirmCopy,bypassed:m.bypassed)){header}.equatable()
+            GeometryReader{area in
+                // Reserve the same graph space for every disclosure state.
+                let height=max(m.hasFit ? 324.0:282.0,min(area.size.height-288,area.size.height*0.62))
+                VStack(spacing:8){
+                    graph.frame(height:m.expanded ? area.size.height:height)
+                    if !m.expanded {controls}
+                }
             }
             HStack{
                 Image(systemName:"headphones")
@@ -1925,7 +1999,7 @@ struct Editor:View {
                 if m.live {OutputMeter(peak:m.peakMeter).frame(width:100,height:4)}
                 Text(m.live ? (m.bypassed ? "Unfiltered":"Processing"):m.device.contains("eqMac") ? "Quit eqMac to use Live EQ":"EQ off").foregroundStyle(m.live ? mint:.secondary)
             }.font(.callout)
-        }.padding(20).frame(minWidth:845,idealWidth:930,minHeight:695,idealHeight:890)
+        }.padding(.horizontal,20).padding(.vertical,12).frame(minWidth:845,idealWidth:930,minHeight:695,idealHeight:890)
         .background(Color(white:0.068)).preferredColorScheme(.dark).tint(mint)
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.willExitFullScreenNotification)){_ in
             m.expanded=false;m.enteredFullScreen=false
@@ -1935,7 +2009,6 @@ struct Editor:View {
         .sheet(item:$m.library){browser in
             LibraryBrowser(search:browser,close:{m.library=nil}){p in
                 m.choose(p)
-                m.showMeasured=true
                 m.library=nil
             }
         }

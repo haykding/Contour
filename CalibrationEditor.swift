@@ -2,7 +2,7 @@ import SwiftUI
 // Explicit property wrapper for Command Line Tools SDKs without SwiftUIMacros.
 private typealias LocalState<Value> = SwiftUI.State<Value>
 
-private let traceColors:[Color]=[.white,.cyan,.orange,.pink,.green,.blue,.red,.indigo,.teal,.brown,.gray,.purple,.yellow]
+private let traceColors:[Color]=[.white,.cyan,.orange,.pink,.green,.blue,.red,.indigo,.teal,.brown,.gray,.purple,.mint]
 enum CalPage:String,CaseIterable {case sources="Sources",fit="Correction",design="Target designer",report="Deviation"}
 private struct PlotArea {
     let width,height:CGFloat
@@ -69,7 +69,7 @@ private struct CalibrationPlot:View {
                         rule(CGPoint(x:x,y:12),CGPoint(x:x,y:18),0.8)
                     }
                 }
-                line(target,mint,2,!design)
+                line(target,GraphCurve.target.color,2,!design)
                 if design {
                     for (i,p) in points.enumerated(){
                         let rect=CGRect(x:area.x(p.hz)-5,y:area.y(p.db)-5,width:10,height:10)
@@ -214,7 +214,7 @@ struct CalibrationEditor:View {
     private var metrics:some View {
         HStack(spacing:15){
             Text("● Measured").foregroundStyle(.white)
-            Text("● Target").foregroundStyle(mint)
+            Text("● Target").foregroundStyle(GraphCurve.target.color)
             Text("● Predicted").foregroundStyle(.yellow)
             if !prefs.consensus.isEmpty {Text("┄ Consensus").foregroundStyle(.blue)}
             Spacer()
@@ -364,7 +364,7 @@ struct CalibrationEditor:View {
                         }
                     }
                 }.monospacedDigit()
-                Text(String(format:"With personal tone  %.2f dB RMS",p.withTone)).foregroundStyle(.yellow)
+                Text(String(format:"With personal tone  %.2f dB RMS",p.withTone)).foregroundStyle(.secondary)
                 let current=Deviation.report(raw:sources[0].raw,target:target,prediction:model.prediction,range:config.options.low...config.options.high)
                 if let s=current.first {Text(String(format:"Current editor including tone    L %.2f  ·  R %.2f dB RMS",s.left,s.right))}
                 Text("Before and after use the same unsmoothed primary measurement, selected range and target. The preview fits both channels together, before personal tone and preamp. Lower RMS means closer to the target.").foregroundStyle(.secondary).font(.callout)
