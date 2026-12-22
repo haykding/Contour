@@ -6,6 +6,10 @@
 
 [**Download Contour 1.3.1 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.3.1/Contour-1.3.1-arm64.dmg) · [Installation guide](docs/INSTALL.md) · [User guide](docs/GUIDE.md) · [Releases](https://github.com/haykding/Contour/releases/latest) · [Report an issue](https://github.com/haykding/Contour/issues)
 
+**Install with Finder** · On Apple silicon with macOS 14.4 or later, open the DMG, drag Contour to Applications, eject the disk image and open Contour from Applications. Turn on Live EQ and allow system audio access.
+
+The current download is locally signed and unnotarized. Only for a trusted download with an unverified developer alert, choose Done, then **System Settings → Privacy & Security → Open Anyway**. Stop if macOS reports damage or malware. [See example alerts](docs/INSTALL.md#first-launch-alerts).
+
 [Buy me a coffee](https://buymeacoffee.com/haykding)
 
 ![Contour with the Warm target, five Personal EQ bands and stereo meters](docs/images/stereo-meters.png)
@@ -95,6 +99,8 @@ See the [installation manual](docs/INSTALL.md) for audio requirements, troublesh
 
 ## Development
 
+The first build fetches checksum-pinned [Sparkle 2.11.0](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.0). See [update packaging](docs/UPDATES.md) for signed builds.
+
 Run `./build.sh` to create a local Contour.app, then `./test.sh` for audio and bundle checks. Run `./qa.sh` in a macOS desktop session for offline UI tests, screenshots, benchmarks and sanitizer checks. See [audio reference tests](docs/STANDARDS.md) for the optional IEC, ITU and EBU suite. The implementation uses SwiftUI, AppKit, Core Audio and Accelerate.
 
 For additional offline checks, run `Tools/check-render.sh` for render stress tests and benchmarks or `python3 Tools/check-true-peak.py` for an independent 32× peak check with NumPy and SciPy.
@@ -106,7 +112,7 @@ After building, use a Python environment with `dmgbuild==2.0.0` installed. These
 ```sh
 mkdir -p .build/release
 swift Tools/InstallerArt.swift
-dmgbuild -s Tools/dmg.py "Contour 1.3.1" ".build/release/Contour-1.3.1-$(uname -m).dmg"
+dmgbuild -s Tools/dmg.py "Contour 1.5.0" ".build/release/Contour-1.5.0-$(uname -m).dmg"
 ```
 
 ## Credits and licensing

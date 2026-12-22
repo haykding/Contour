@@ -4,6 +4,7 @@ import ServiceManagement
 import SwiftUI
 
 final class UtilityDelegate:NSObject,NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) { Updates.shared.start() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {false}
 }
 
@@ -203,6 +204,7 @@ struct StatusControls:View {
         LoginControl(m:m)
         ShortcutMenu(m:m)
         Divider()
+        UpdateControls(model:m)
         Button("Quit Contour"){NSApp.terminate(nil)}
     }
 }
@@ -241,6 +243,7 @@ struct UtilityCommands:Commands {
     @ObservedObject var m:Model
     @Environment(\.openWindow) var openWindow
     var body:some Commands {
+        CommandGroup(after:.appInfo){UpdateControls(model:m)}
         CommandGroup(after:.help){
             Button("Keyboard Shortcuts"){openWindow(id:"shortcuts")}.keyboardShortcut("/",modifiers:.command)
         }

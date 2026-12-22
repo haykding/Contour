@@ -12,7 +12,15 @@ Check **Apple menu → About This Mac** for an Apple M-series chip. The DMG runs
 
 ![Contour disk image with the app icon and Applications shortcut](images/installer.png)
 
+## First launch alerts
+
 Contour is locally signed and has not been notarized by Apple. If macOS says it cannot verify the developer, dismiss the alert. Only if you trust the download, go to **System Settings → Privacy & Security**, find Contour under **Security**, click **Open Anyway** and confirm. If macOS reports malware or a damaged app, stop. See [Apple’s guidance](https://support.apple.com/en-us/102445).
+
+These [Apple Support screenshots](https://support.apple.com/en-us/102445) show Example App on macOS Sequoia. Look for **Contour** on your Mac. The wording may differ.
+
+<img width="270" alt="Apple cannot verify Example App. Choose Done." src="https://cdsassets.apple.com/live/7WUAS350/images/macos/sequoia/macos-sequoia-app-not-opened-could-not-verify-free-from-malware.png">
+
+<img width="570" alt="Privacy and Security with the Open Anyway button highlighted" src="https://cdsassets.apple.com/live/7WUAS350/images/macos/sequoia/macos-sequoia-system-settings-privacy-and-security-open-app-anyway.png">
 
 ## Listen for the first time
 
@@ -40,6 +48,8 @@ Closing the editor keeps the menu bar utility running. Click its sliders icon an
 ## Update or remove
 
 Quit Contour from the menu bar before updating. Drag the new version into the same Applications folder as your existing copy and choose **Replace**. Your saved tunings remain on your Mac. If you previously built from source, check `~/Applications` in your home folder to avoid keeping two versions. macOS may request audio permission again.
+
+**Moving to 1.5.0** requires one manual upgrade from versions without the updater. New disk images include an offline **First Launch Guide**. In an updater-enabled build choose **Contour → Check for Updates…** for release notes, **Remind Me Later** or **Skip This Version**. Under **Software Update**, see the last check and opt into automatic checks, then optionally **Download and Install on Quit**. Quit from the menu bar when ready. Turn off Live EQ before restarting. After a network or verification failure keep using your current copy and retry later. Builds showing **View Releases…** need manual upgrades.
 
 To uninstall, turn off **Audio → Launch at Login** if enabled, quit Contour and move the app to the Trash. Your preferences remain on your Mac.
 

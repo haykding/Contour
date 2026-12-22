@@ -1,0 +1,32 @@
+CONTOUR   /   FIRST LAUNCH GUIDE
+
+Apple silicon · macOS 14.4 or later
+
+1   INSTALL IN FINDER
+    If upgrading, turn off Live EQ and quit Contour from its menu bar
+    icon. Drag Contour onto Applications. Choose Replace for an upgrade.
+    Wait for the copy, eject the disk image, then open Contour from
+    Applications. Keep just one installed copy.
+
+2   CHECK THE ALERT
+    If macOS reports damage or detects malware, STOP. Do not open it.
+    If macOS can’t verify the developer, choose Done. Continue only
+    if you trust the copy from github.com/haykding/Contour/releases.
+    In System Settings → Privacy & Security, find the blocked Contour
+    under Security, choose Open Anyway and confirm. If unavailable,
+    ask your administrator. Never disable Mac security protections.
+
+3   LISTEN
+    Start at low volume. Quit other equalizers. Select your stereo
+    headphones or DAC in System Settings → Sound → Output.
+    Press Shift-Command-H in Contour to choose your headphones.
+    Turn on Live EQ and allow system audio capture when asked.
+    Contour processes audio locally. If access was denied, review
+    Privacy & Security → Screen & System Audio Recording, then quit
+    and reopen Contour. Play music and check the meters.
+
+4   UPDATE
+    In updater-enabled versions, choose Contour → Check for Updates.
+    Software Update offers automatic checks and optional downloads.
+    Quit when ready to install. Closing the window leaves Contour running.
+    If you see View Releases instead, use step 1 for future upgrades.

@@ -824,6 +824,7 @@ class Model:ObservableObject {
     var dirty:Bool { profile != catalogProfile && profile != fitted && !presets.contains(profile) }
     init(){
         #if !QA
+        Updates.shared.model = self
         if let link=currentAssignment {profile=adapted(link.profile)}
         refreshLogin()
         activation=NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)

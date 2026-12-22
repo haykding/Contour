@@ -1,7 +1,7 @@
 import AppKit
 
 // Draw at Finder points, including a second representation for Retina screens.
-let size = NSSize(width: 680, height: 400)
+let size = NSSize(width: 680, height: 500)
 let mint = NSColor(srgbRed: 0.34, green: 1, blue: 0.76, alpha: 1)
 
 func label(_ text: String, y: CGFloat, font: NSFont, color: NSColor) {
@@ -14,6 +14,7 @@ func paint() {
     NSGradient(starting: NSColor(srgbRed: 0.09, green: 0.13, blue: 0.15, alpha: 1),
                ending: NSColor(srgbRed: 0.035, green: 0.045, blue: 0.07, alpha: 1))!
         .draw(in: bounds, angle: -90)
+    NSGraphicsContext.current!.cgContext.translateBy(x: 0, y: 100)
     // Echo the response curve from the icon on either side of the title.
     for side in [-1.0, 1.0] {
         for band in 0...12 {
@@ -33,14 +34,17 @@ func paint() {
         }
     }
     label("Contour", y: 300, font: .systemFont(ofSize: 42, weight: .semibold), color: .white)
-    label("Drag Contour to Applications to install", y: 42,
+    label("Drag Contour to Applications to install", y: 267,
           font: .systemFont(ofSize: 17, weight: .medium), color: .init(white: 0.88, alpha: 1))
     // Finder chooses black or white text according to the system appearance.
     for center in [176.0, 504.0] {
         NSColor(srgbRed: 0.405, green: 0.478, blue: 0.49, alpha: 1).setFill()
-        NSBezierPath(roundedRect: NSRect(x: center - 66, y: 109, width: 132, height: 34),
+        NSBezierPath(roundedRect: NSRect(x: center - 66, y: 119, width: 132, height: 34),
                      xRadius: 17, yRadius: 17).fill()
     }
+    NSColor(srgbRed: 0.405, green: 0.478, blue: 0.49, alpha: 1).setFill()
+    NSBezierPath(roundedRect: NSRect(x: 244, y: -84, width: 192, height: 67),
+                 xRadius: 16, yRadius: 16).fill()
     let arrow = NSBezierPath()
     arrow.move(to: .init(x: 292, y: 204))
     arrow.line(to: .init(x: 388, y: 204))
@@ -56,7 +60,7 @@ func paint() {
 
 for scale in 1...2 {
     let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 680 * scale,
-        pixelsHigh: 400 * scale, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+        pixelsHigh: 500 * scale, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
         isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     bitmap.size = size
     NSGraphicsContext.saveGraphicsState()
