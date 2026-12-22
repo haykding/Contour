@@ -4,7 +4,7 @@
 
 **Contour is a system-wide parametric headphone equalizer for macOS.** Choose your headphones, fit a target curve with Auto Flat and fine-tune the bass, mids and treble. Switch between two tunings with A/B or compare against the original with loudness-matched bypass. Contour processes the default stereo output locally through Core Audio.
 
-[**Download Contour 1.3.1 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.3.1/Contour-1.3.1-arm64.dmg) · [Installation guide](docs/INSTALL.md) · [User guide](docs/GUIDE.md) · [Releases](https://github.com/haykding/Contour/releases/latest) · [Report an issue](https://github.com/haykding/Contour/issues)
+[**Download Contour 1.5.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.5.0/Contour-1.5.0-arm64.dmg) · [Installation guide](docs/INSTALL.md) · [User guide](docs/GUIDE.md) · [Releases](https://github.com/haykding/Contour/releases/latest) · [Report an issue](https://github.com/haykding/Contour/issues)
 
 **Install with Finder** · On Apple silicon with macOS 14.4 or later, open the DMG, drag Contour to Applications, eject the disk image and open Contour from Applications. Turn on Live EQ and allow system audio access.
 
@@ -16,7 +16,16 @@ The current download is locally signed and unnotarized. Only for a trusted downl
 
 *The dashed purple line shows the Warm target for the HD 660S2. The yellow line predicts the response after Auto Flat and Personal EQ. The spectrum and stereo meters use simulated audio.*
 
-## New in Contour 1.3.1
+## New in Contour 1.5.0
+
+This release combines the 1.4 listening tools with the 1.5 installer and software updates.
+
+- **Frequency Inspect.** With Live EQ on, hover over a Personal EQ band or select a parametric filter and hold **I**. Release to hear the full mix again.
+- **[Edit curves](docs/GUIDE.md#personal-eq-20).** Drag a letter to change gain and frequency. Shift locks frequency. In Five bands, Option-drag vertically for Q. Press Escape to cancel a drag.
+- **Band controls.** Right-click a handle to audition it for four seconds, enter precise values, reset or disable it. Open **Help → Keyboard Shortcuts** with **⌘/**.
+- **[Software updates](docs/INSTALL.md#update-or-remove).** Upgrade once using the DMG. The First Launch Guide is inside. Check for signed updates from the Contour menu or opt into checks and downloads for installation on quit.
+
+## Contour 1.3.1 features
 
 - **Interactive graph.** Click a curve name to toggle it. Option-click to isolate it and repeat to restore the previous view. Target and Predicted start visible alongside stereo meters.
 - **Layers and preamp.** Open Layers for spectrum, meters and filter controls. Click the preamp value to inspect gain and headroom.
@@ -87,7 +96,7 @@ The predicted curve uses a reference measurement. Your fit, ear pads and individ
 
 ## Install on macOS
 
-[**Download Contour 1.3.1 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.3.1/Contour-1.3.1-arm64.dmg) · macOS 14.4 or later
+[**Download Contour 1.5.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.5.0/Contour-1.5.0-arm64.dmg) · macOS 14.4 or later
 
 Open the DMG, drag **Contour** to **Applications**, then eject the disk and open Contour from Applications. The app and DMG are ad hoc signed and have not been notarized by Apple. Read the [first-launch instructions](docs/INSTALL.md#install-with-finder) if macOS cannot verify the developer.
 

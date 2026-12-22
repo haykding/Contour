@@ -879,6 +879,9 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
     checkQA(m.profile==alternative && m.pending && m.draft.strength==60 && m.previous == .flat)
     m.switchSlot()
     let reloadedSlots=Model()
+    // Compare identical profiles at the fixture rate. A device at another
+    // rate legitimately triggers a refit when the saved slot is selected.
+    reloadedSlots.rate=m.rate
     checkQA(!reloadedSlots.bypassed && !reloadedSlots.usingB && reloadedSlots.other?.profile==alternative)
     reloadedSlots.switchSlot()
     checkQA(reloadedSlots.usingB && reloadedSlots.profile==alternative)
