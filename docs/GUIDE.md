@@ -1,6 +1,6 @@
 # Contour user guide
 
-Open Contour.app on this Mac. The app starts with live processing off. Edits to the working curve persist across launches. Use Save as before switching presets to keep your own versions.
+[Install Contour](INSTALL.md) and open it from Applications. The app starts with live processing off. Edits to the working curve persist across launches. Use Save as before switching presets to keep your own versions.
 
 ## macOS controls
 
@@ -17,6 +17,8 @@ When the app starts or the default output changes, a matching assignment loads i
 ### Keyboard shortcuts
 
 Open **Help → Keyboard Shortcuts** with **⌘/**. The **?** button under the graph opens the same reference while editing curves.
+
+<img width="620" src="images/shortcuts.png" alt="Contour keyboard shortcuts grouped by Personal EQ, playback, presets, calibration and optional global controls">
 
 | Action | In Contour | Optional global shortcut |
 |---|---|---|
@@ -88,6 +90,8 @@ The frequency graph shows static filters before preamp. Both bypass estimates pr
 
 ## Headphone presets
 
+![Headphone search showing three measurement sources for the Sony WH-1000XM5](images/headphones.png)
+
 Click the headphones icon above the graph, choose **Audio → Headphone presets…**, or press **⇧⌘H**. Browse all 660 brands or search by model, source or fixture. For example, **wh1000xm5** finds Sony WH-1000XM5 variants. Each row identifies the source and published preamp. Choosing **Apply preset** replaces the active slot with that entry’s ten parametric filters and preamp. Use A/B to preserve a tuning for comparison. To recall the selection automatically, use **Automatic preset → Use current tuning** for the connected output.
 
 The bundled [AutoEq results snapshot](https://github.com/jaakkopasanen/AutoEq/tree/7ae0f56d53074872b028649617a22bbb4232feb7/results) contains 8,850 presets for 6,033 distinct model names and variants from 23 sources. This is an offline snapshot and coverage varies by manufacturer. The waveform icon marks 6,814 entries with raw measurement data. Select **Auto Flat available** to restrict the list to these entries. The remaining 2,036 presets offer published EQ settings and manual tone adjustment. Measured response, prediction and Auto Flat require the original curve for that specific entry.
@@ -98,11 +102,7 @@ The source commit and license are included in [AutoEq-LICENSE.txt](../Assets/Aut
 
 ## Sennheiser HD 660S2
 
-The default profile uses the [AutoEq parametric settings based on oratory1990 measurements](https://github.com/jaakkopasanen/AutoEq/blob/master/results/oratory1990/over-ear/Sennheiser%20HD%20660S2/Sennheiser%20HD%20660S2%20ParametricEQ.txt). The ten stereo filters are sorted by frequency as in eqMac Expert. Leave Auto off to retain the published −6.4 dB preamp. Select the preset again to restore the original values.
-
-## Development
-
-Run `./build.sh` with Apple Command Line Tools to build and ad hoc sign the local app. Run `./test.sh` for synthetic signal and callback tests. Quit Contour before rebuilding. macOS may request permission again after a rebuild.
+The default profile uses the [AutoEq parametric settings based on oratory1990 measurements](https://github.com/jaakkopasanen/AutoEq/blob/master/results/oratory1990/over-ear/Sennheiser%20HD%20660S2/Sennheiser%20HD%20660S2%20ParametricEQ.txt). The ten stereo filters are sorted by frequency. Leave Auto off to retain the published −6.4 dB preamp. Select the preset again to restore the original values.
 
 ## Reading the graph
 
@@ -122,6 +122,10 @@ The horizontal axis is logarithmic. Each decade has grid lines at multiples 1 th
 - **Measured** shows the original uncorrected model measurement in white, independent of preset edits. It uses all 695 points of the [oratory1990 measurement published by AutoEq](https://github.com/jaakkopasanen/AutoEq/blob/master/measurements/oratory1990/data/over-ear/Sennheiser%20HD%20660S2.csv), from 20 to 19,955.54 Hz. Values are relative to approximately 0 dB at 1 kHz. Library presets with raw data use their own measurement.
 
 ## Stereo level meters
+
+![Contour with the spectrum, left and right meters and gain reduction visible](images/stereo-meters.png)
+
+*Simulated spectrum and meter readings illustrate the display.*
 
 Meters are visible by default. Toggle **Layers → Stereo meters** to set your preference. **Layers → Meter settings** includes position, gain reduction and peak reset. Open **View → Stereo Meters** or choose **Stereo Meters** from Contour’s menu bar icon. Select **Post-limiter** to watch Contour’s final digital output or **Pre-limiter** to see the signal entering the limiter after EQ, preamp and comparison or bypass adjustments. Switching views leaves the audio unchanged.
 
@@ -152,7 +156,7 @@ Choose a target and change the controls under the graph. **Refit** highlights wh
 
 **Strength** scales the difference in dB between the target and the measurement. At 0% the measured headphone response is left alone, with personal tone still available. At 100% the full regional strength settings apply.
 
-Open **Advanced → Limits** to set **Max boost** and **Max cut** independently. Both accept magnitudes from 0 to 15 dB. Max cut is optional and starts at 10 dB when enabled. Leave it unchecked to preserve the previous behavior. Click **Done**, then **Apply** or **Apply fit** to refit.
+Open **Advanced → Limits** to set **Max boost** and **Max cut** independently. Both accept magnitudes from 0 to 15 dB. Max cut is optional and starts at 10 dB when enabled. Leave it unchecked to remove the cut limit. Click **Done**, then **Apply** or **Apply fit** to refit.
 
 - A boost limit of 6 and a cut limit of 10 constrain the combined automatic response to −10 through +6 dB.
 - Set boost to 0 for cuts only, or enable Max cut and set it to 0 for boosts only. Setting both to 0 removes automatic correction.
@@ -223,9 +227,7 @@ Right-click a letter to inspect for four seconds, edit precise values, reset gai
 
 Drag changes apply immediately. **Done** leaves curve editing and restores the previous graph scale and parametric filter visibility.
 
-![Five Personal EQ bands below the Warm target and predicted response](images/stereo-meters.png)
-
-*The spectrum and stereo levels are simulated. The sliders below the graph adjust the yellow predicted response.*
+![Mid handle showing frequency, gain, Q and available gestures in Personal EQ](images/curve-help.png)
 
 **Parametric EQ** starts collapsed. Its band count stays visible and its filters keep processing audio. Expand it to edit the numbered filters, add a band or zero the gains. Scroll the lower controls to reach more rows while the graph stays in place. Contour remembers both sections independently across launches.
 

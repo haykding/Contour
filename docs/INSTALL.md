@@ -6,21 +6,35 @@ Check **Apple menu → About This Mac** for an Apple M-series chip. The DMG runs
 
 ## Install with Finder
 
-1. Open `Contour-1.5.0-arm64.dmg` from Downloads.
-2. Drag the **Contour** icon onto **Applications** in the installer window. Wait for the copy to finish.
-3. Eject **Contour 1.5.0** in Finder. Open **Applications** and double-click **Contour**.
-
-![Contour disk image with the app icon and Applications shortcut](images/installer.png)
+If upgrading, turn off Live EQ and quit Contour from the menu bar. Open `Contour-1.5.0-arm64.dmg` from Downloads. If the installer opens, skip to [Copy Contour to Applications](#copy-contour-to-applications).
 
 ## First launch alerts
 
-Contour is locally signed and has not been notarized by Apple. If macOS says it cannot verify the developer, dismiss the alert. Only if you trust the download, go to **System Settings → Privacy & Security**, find Contour under **Security**, click **Open Anyway** and confirm. If macOS reports malware or a damaged app, stop. See [Apple’s guidance](https://support.apple.com/en-us/102445).
+<img align="right" width="205" src="images/dmg-warning.png" alt="Contour-1.5.0-arm64.dmg Not Opened alert with Done below Move to Trash">
 
-These [Apple Support screenshots](https://support.apple.com/en-us/102445) show Example App on macOS Sequoia. Look for **Contour** on your Mac. The wording may differ.
+**“Contour-1.5.0-arm64.dmg” Not Opened**
 
-<img width="270" alt="Apple cannot verify Example App. Choose Done." src="https://cdsassets.apple.com/live/7WUAS350/images/macos/sequoia/macos-sequoia-app-not-opened-could-not-verify-free-from-malware.png">
+Contour is ad hoc signed and has not been notarized by Apple. macOS may block the disk image before you can see the installer.
+
+1. Click **Done**. If you trust this download, open **System Settings → Privacy & Security**.
+2. Scroll to **Security**, find **Contour-1.5.0-arm64.dmg** and click **Open Anyway**. Confirm when prompted.
+3. If the disk image stays closed, open it again from Downloads. If **Open Anyway** is missing, retry opening the file and check Privacy & Security again.
+
+**Stop if macOS reports malware or a damaged file.** [Apple’s guidance](https://support.apple.com/en-us/102445)
+
+<br clear="right">
+
+Apple’s example below shows where to find **Open Anyway**. The blocked item on your Mac should be the Contour disk image or app.
 
 <img width="570" alt="Privacy and Security with the Open Anyway button highlighted" src="https://cdsassets.apple.com/live/7WUAS350/images/macos/sequoia/macos-sequoia-system-settings-privacy-and-security-open-app-anyway.png">
+
+## Copy Contour to Applications
+
+![Contour 1.5.0 disk image with the app, Applications shortcut and First Launch Guide](images/installer.png)
+
+1. Drag **Contour** onto **Applications**. Choose **Replace** if upgrading.
+2. Wait for the copy to finish, then eject **Contour 1.5.0** in Finder.
+3. Open **Applications** and double-click **Contour**. If macOS shows the same verification warning for the app, follow the [steps above](#first-launch-alerts) for **Contour.app**.
 
 ## Listen for the first time
 
