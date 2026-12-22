@@ -7,6 +7,62 @@ final class UtilityDelegate:NSObject,NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {false}
 }
 
+// A window-local hold gesture. Never install a global shortcut or intercept typing.
+struct InspectKeys:NSViewRepresentable {
+    let model:Model
+    final class Listener:NSView {
+        weak var model:Model?
+        var monitor:Any?
+        var heldCode:UInt16?
+        func cancel(){
+            heldCode=nil
+            model?.endInspect()
+        }
+        @objc func lostFocus(_ note:Notification){cancel()}
+        override func viewDidMoveToWindow(){
+            super.viewDidMoveToWindow()
+            let center=NotificationCenter.default
+            center.removeObserver(self)
+            if let monitor {NSEvent.removeMonitor(monitor);self.monitor=nil;cancel()}
+            guard let window else {return}
+            for name in [NSWindow.didResignKeyNotification,NSWindow.willCloseNotification,NSWindow.willMiniaturizeNotification,NSWindow.willBeginSheetNotification] {
+                center.addObserver(self,selector:#selector(lostFocus),name:name,object:window)
+            }
+            for name in [NSApplication.willResignActiveNotification,NSMenu.didBeginTrackingNotification] {
+                center.addObserver(self,selector:#selector(lostFocus),name:name,object:nil)
+            }
+            monitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp,.leftMouseDown,.rightMouseDown]){[weak self] event in
+                guard let self else {return event}
+                return self.handle(event) ? nil:event
+            }
+        }
+        func handle(_ event:NSEvent)->Bool {
+            if event.type == .keyUp {
+                guard event.keyCode==heldCode else {return false}
+                cancel()
+                return true
+            }
+            guard event.type == .keyDown else {
+                if heldCode != nil {cancel()}
+                return false
+            }
+            if let heldCode {
+                if event.keyCode==heldCode {return true}
+                cancel()
+                if event.keyCode==kVK_Escape {return true}
+            }
+            guard !event.isARepeat,event.charactersIgnoringModifiers?.lowercased()=="i",
+                  event.modifierFlags.intersection([.command,.control,.option,.shift,.function]).isEmpty,
+                  let window,window.isKeyWindow,event.window===window,window.attachedSheet==nil,
+                  !(window.firstResponder is NSText),model?.beginInspect()==true else {return false}
+            heldCode=event.keyCode
+            return true
+        }
+    }
+    func makeNSView(context:Context)->Listener {Listener()}
+    func updateNSView(_ view:Listener,context:Context){view.model=model}
+}
+
 struct OutputPreset:Codable {
     let device:String
     let profile:Profile

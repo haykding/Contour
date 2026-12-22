@@ -24,6 +24,7 @@ When the app starts or the default output changes, a matching assignment loads i
 | Matched bypass | ⇧⌘B | ⌃⌥⌘B |
 | Switch A/B | ⇧⌘X | ⌃⌥⌘X |
 | Spectrum | ⌥⌘S | |
+| Frequency Inspect | Hold I with Live EQ on | |
 | Import EQ preset | ⇧⌘I | |
 | Export Equalizer APO | ⇧⌘E | |
 
@@ -111,6 +112,7 @@ The horizontal axis is logarithmic. Each decade has grid lines at multiples 1 th
 - **Hover** over the graph to read the frequency and cursor gain. With Combined EQ enabled the second line shows the exact filter response there. Taller graphs include interpolated values for visible measurement, target and prediction curves.
 - **Y scale** switches between Auto and fixed zoom levels from ±3 to ±48 dB. Portions beyond the range are clipped. Choose Auto to bring every handle back into view.
 - **Expand** using the diagonal arrows to focus on the graph in full screen. Click again to restore the editor. If already in native full screen, expanding keeps the current space.
+- **Frequency Inspect** lets you hear a narrow or broad frequency range in your music. Turn on Live EQ, select an enabled band by clicking its number under Parametric EQ or its graph handle, then hold **I** in the editor. Higher Q narrows the range. The preview uses both channels of your current mix, with a −3 dB peak gain before the limiter. Release **I**, press Escape or switch away to return to normal playback. Leave text fields and matched bypass before starting. Inspect preserves the preset and any active Solo selection.
 - **Layers → Solo filter** or the **S** button beside an enabled band temporarily auditions just that filter, including its channel assignment. Other filters and tone controls are excluded. Its response drives the graph and headroom calculation. **End solo** restores the full chain. Choosing a preset, switching A/B, bypassing, stopping live processing, disabling or removing the soloed band also clears solo. Solo does not overwrite the preset.
 
 - **Layers → Individual filters** shows the response of each enabled filter, shaded to zero. The numbers mark the frequency and programmed gain. A shelf reaches half its gain at the marked frequency.

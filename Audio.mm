@@ -104,6 +104,55 @@ double truePeakGuardDB(){return LookaheadLimiter::guardDB;}
 int truePeakDelayFrames(){return TruePeakDetector::delay;}
 double takeMinimumGain(){return minimumGain.exchange(1);}
 unsigned clippedFrames(){return clips.load();}
+// Independent of tuning swaps and loudness estimation. Only the render
+// thread owns the filter history. A new selection waits for the old fade.
+struct InspectRequest {Filter filter; int frames;};
+static Latest<InspectRequest> requests;
+void setFrequencyInspect(double hz,double q,double rate){
+    InspectRequest request{};
+    if(rate>=32000 && rate<=768000 && hz>=10 && hz<=rate*.499 && q>=.1 && q<=100){
+        const double w=2*M_PI*hz/rate,alpha=sin(w)/(2*q);
+        // Constant peak band-pass with 3 dB of extra attenuation.
+        const double b=alpha/(1+alpha)*.7079457843841379;
+        request={{b,0,-b,-2*cos(w)/(1+alpha),(1-alpha)/(1+alpha),0},int(lround(.012*rate))};
+    }
+    requests.publish(request);
+}
+struct Inspection {
+    InspectRequest active{},pending{};
+    double state[2][2]{};
+    int mix=0;
+    bool releasing=false;
+    void beginBlock(){
+        if(requests.take()){
+            pending=requests.value();
+            releasing=true;
+        }
+    }
+    void frame(double &left,double &right){
+        if(!mix){
+            if(!pending.frames)return;
+            active=pending;
+            pending={};
+            releasing=false;
+            memset(state,0,sizeof state);
+        }
+        if(releasing)--mix;
+        else if(mix<active.frames)++mix;
+        if(!mix)return;
+        const auto &f=active.filter;
+        const double weight=double(mix)/active.frames;
+        auto blend=[&](double &x,double *z){
+            const double y=f.b0*x+z[0];
+            z[0]=z[1]-f.a1*y;
+            z[1]=f.b2*x-f.a2*y;
+            x+=weight*(y-x);
+        };
+        blend(left,state[0]);
+        blend(right,state[1]);
+    }
+};
+static Inspection inspection;
 static int dryMix=0;
 static std::atomic<bool> bypass{false};
 void setMatchedBypass(int enabled){bypass.store(enabled!=0);}
@@ -137,6 +186,7 @@ static OSStatus render(AudioObjectID,const AudioTimeStamp*,const AudioBufferList
     auto &src=in->mBuffers[in->mNumberBuffers-1];
     auto &dst=out->mBuffers[0];
     if(!src.mData || !dst.mData || src.mNumberChannels!=2 || dst.mNumberChannels!=2 || !src.mDataByteSize || src.mDataByteSize%(2*sizeof(float)) || src.mDataByteSize!=dst.mDataByteSize){status=-1;return 0;}
+    inspection.beginBlock();
     const bool metering=levels.begin();
     const bool dry=bypass.load();
     if(!fade && tunings.take()){
@@ -167,6 +217,7 @@ static OSStatus render(AudioObjectID,const AudioTimeStamp*,const AudioBufferList
             else if(!transitioning)match.finishFrame();
         }
         if(!(i%2)){left=y;continue;}
+        if(inspection.mix || inspection.pending.frames)inspection.frame(left,y);
         const double preL=left,preR=y;
         const double gain=limiting ? limiter.process(left,y):1;
         lowest=std::min(lowest,gain);
@@ -233,6 +284,8 @@ void stopEQ(){
     if(proc){AudioDeviceStop(device,proc);AudioDeviceDestroyIOProcID(device,proc);proc=nullptr;}
     if(device){AudioHardwareDestroyAggregateDevice(device);device=0;}
     if(tap){AudioHardwareDestroyProcessTap(tap);tap=0;}
+    requests.take();
+    inspection={};
     status=0;peak=0;blocks=0;
 }
 static NSDictionary *monitorConfig(NSString *uid,NSString *tapUID){

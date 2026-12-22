@@ -64,6 +64,7 @@ int main(){
     while(!done){
         ++edits;
         configureEQ(filters,edits%2 ? 37:20,edits%2 ? -6:5,-3,edits%4<2);
+        if(edits%16==0)setFrequencyInspect(edits%32 ? 4500:0,3,44100);
         setMatchedBypass(edits%16<4);
         enableSpectrum(edits%32!=0);
         if(edits%128==0)enableLevels(edits%1024!=0);

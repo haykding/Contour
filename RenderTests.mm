@@ -72,6 +72,51 @@ static void checkTruePeak(){
     }
     printf("PASS: 8x intersample detection, original sample alignment, stereo gain and reset.\n");
 }
+static void checkInspect(){
+    constexpr int frames=128;
+    float src[frames*2],dst[frames*2];
+    AudioBufferList in{1,{{2,sizeof src,src}}},out{1,{{2,sizeof dst,dst}}};
+    auto block=[&]{render(0,nullptr,&in,nullptr,&out,nullptr,nullptr);};
+    current.gain=1;
+    for(int rate:{32000,44100,48000,96000,192000}){
+        match.prepare(rate);
+        for(int i=0;i<frames;i++){
+            src[2*i]=.25f;
+            src[2*i+1]=0;
+        }
+        setFrequencyInspect(1000,4,rate);
+        block();
+        assert(inspection.mix==frames && fabs(dst[0]-.25)<.001);
+        const int ramp=std::lround(.012*rate);
+        for(int n=frames;n<ramp;n+=frames)block();
+        assert(inspection.mix==ramp);
+        const auto filter=inspection.active.filter;
+        assert(fabs(response(filter,1000,rate)+3)<1e-6);
+        assert(response(filter,100,rate)<-30 && response(filter,8000,rate)<-30);
+        // The half-power bandwidth in the bilinear-transform frequency domain.
+        auto warped=[&](double ratio){return atan(tan(M_PI*1000/rate)*ratio)*rate/M_PI;};
+        for(double sign:{-1.,1.})assert(fabs(response(filter,warped(sqrt(1+.125*.125)+sign*.125),rate)+6.0103)<.0001);
+        for(int n=0;n<rate/10;n+=frames)block();
+        for(float v:dst)assert(fabs(v)<1e-6);
+        for(int n=0;n<rate/10;n+=frames){
+            for(int i=0;i<frames;i++)src[2*i]=.25*sin(2*M_PI*1000*(n+i)/rate);
+            block();
+        }
+        for(int i=0;i<frames;i++){
+            assert(fabs(dst[2*i]-.70794578*src[2*i])<1e-6);
+            assert(dst[2*i+1]==0);
+        }
+        setFrequencyInspect(0,0,0);
+        block();
+        assert(inspection.mix==ramp-frames);
+        setFrequencyInspect(55,1,rate);
+        block();
+        setFrequencyInspect(0,0,0);
+        for(int n=0;n<2*ramp;n+=frames)block();
+        assert(!inspection.mix && !inspection.pending.frames && !memcmp(src,dst,sizeof src));
+    }
+    printf("PASS: Inspect center, Q, rejection, stereo isolation, fades, rapid retrigger and exact restoration.\n");
+}
 static void checkLevels(){
     constexpr int frames=480;
     float src[2*frames],dst[2*frames],baseline[2*frames];
@@ -139,6 +184,7 @@ int main(){
         }
     }
 
+    checkInspect();
     checkLevels();
     checkLimiter();
     checkTruePeak();

@@ -12,6 +12,8 @@ void limitFit(EQBand *bands,int count,double rate,double boost,double cut);
 typedef struct {double dryLUFS,wetLUFS,gainDB; int mode;} MatchReading;
 MatchReading matchReading(void);
 void setMatchedBypass(int enabled);
+// Pass zero Hz to return smoothly to the original output.
+void setFrequencyInspect(double hz,double q,double rate);
 void configureEQ(const Filter *filters,int count,double preamp,double initialDryDB,int fixedIEC);
 void iecReferenceWeights(const double *frequencies,int count,double rate,double *weights);
 double outputRate(void);

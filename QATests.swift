@@ -302,6 +302,66 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         let url=URL(fileURLWithPath:".build/qa-\(name).png")
         try! image.representation(using:.png,properties:[:])!.write(to:url)
     }
+    if CommandLine.arguments.contains("--inspect") {
+        class KeyWindow:NSWindow {override var isKeyWindow:Bool {true}}
+        let w=KeyWindow(contentRect:NSRect(x:0,y:0,width:400,height:100),styleMask:[.borderless],backing:.buffered,defer:false)
+        let keys=InspectKeys.Listener()
+        keys.model=m
+        w.contentView=keys
+        let preset=m.profile,selected=m.selected,level=m.preamp
+        func key(_ type:NSEvent.EventType,_ flags:NSEvent.ModifierFlags=[],repeatKey:Bool=false)->NSEvent {
+            NSEvent.keyEvent(with:type,location:.zero,modifierFlags:flags,timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:w.windowNumber,context:nil,characters:"i",charactersIgnoringModifiers:"i",isARepeat:repeatKey,keyCode:34)!
+        }
+        checkQA(!keys.handle(key(.keyDown)))
+        m.live=true
+        checkQA(!keys.handle(key(.keyDown,.command)))
+        let text=NSTextView()
+        keys.addSubview(text)
+        checkQA(w.makeFirstResponder(text))
+        checkQA(!keys.handle(key(.keyDown)))
+        w.makeFirstResponder(nil)
+        text.removeFromSuperview()
+        NSApp.sendEvent(key(.keyDown))
+        checkQA(m.inspecting?.id==selected && m.inspecting != nil)
+        checkQA(keys.handle(key(.keyDown,repeatKey:true)))
+        NSApp.sendEvent(key(.keyUp,.shift))
+        checkQA(m.inspecting==nil)
+        for name in [NSWindow.didResignKeyNotification,NSWindow.willCloseNotification,NSApplication.willResignActiveNotification,NSMenu.didBeginTrackingNotification] {
+            checkQA(keys.handle(key(.keyDown)))
+            NotificationCenter.default.post(name:name,object:w)
+            checkQA(m.inspecting==nil && !keys.handle(key(.keyDown,repeatKey:true)))
+        }
+        checkQA(m.beginInspect())
+        m.toggleBypass()
+        checkQA(m.inspecting==nil && !m.beginInspect())
+        m.toggleBypass()
+        m.solo(selected)
+        checkQA(m.beginInspect())
+        m.endInspect()
+        checkQA(m.soloID==selected)
+        m.solo(nil)
+        checkQA(m.beginInspect())
+        m.live=false
+        checkQA(m.inspecting==nil && m.profile==preset && m.selected==selected && m.preamp==level)
+        w.contentView=nil
+        let editor=NSHostingView(rootView:Editor(m:m).frame(width:930,height:870))
+        w.setContentSize(NSSize(width:930,height:870))
+        w.contentView=editor
+        m.parametricOpen=true
+        m.live=true
+        editor.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until:Date(timeIntervalSinceNow:0.05))
+        NSApp.sendEvent(key(.keyDown))
+        RunLoop.main.run(until:Date(timeIntervalSinceNow:0.05))
+        checkQA(m.inspecting?.id==selected && m.inspecting != nil)
+        snapshot("inspect",930,870)
+        NSApp.sendEvent(key(.keyUp))
+        checkQA(m.inspecting==nil)
+        m.live=false
+        w.contentView=nil
+        print("PASS: Inspect keyboard, typing, focus loss, Solo, bypass, Live EQ and preset preservation.")
+        return
+    }
     if CommandLine.arguments.contains("--graph") {
         m.switchFlat()
         let initial=m.profile

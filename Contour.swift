@@ -415,6 +415,7 @@ class Model:ObservableObject {
         save("otherSlot",snapshot)
     }
     func switchSlot(){
+        endInspect()
         if soloID != nil {solo(nil)}
         confirmCopy=false
         let incoming=other
@@ -438,6 +439,7 @@ class Model:ObservableObject {
         }
     }
     func toggleBypass(){
+        endInspect()
         if soloID != nil {solo(nil)}
         bypassed.toggle()
         setMatchedBypass(bypassed ? 1:0)
@@ -716,9 +718,24 @@ class Model:ObservableObject {
     @Published var naming=false
     @Published var name=""
     @Published var octaves=false
-    @Published var selected:UUID?
+    @Published private(set) var inspecting:Band?
+    var inspectBand:Band? {
+        profile.bands.first { $0.id==selected && $0.enabled && $0.hz>=10 && $0.hz<=rate*0.499 && $0.q>=0.1 && $0.q<=100 }
+    }
+    func beginInspect()->Bool {
+        guard live,!bypassed,inspecting==nil,let band=inspectBand else {return false}
+        setFrequencyInspect(band.hz,band.q,rate)
+        inspecting=band
+        return true
+    }
+    func endInspect(){
+        guard inspecting != nil else {return}
+        setFrequencyInspect(0,0,0)
+        inspecting=nil
+    }
+    @Published var selected:UUID? {didSet {if oldValue != selected {endInspect()}}}
     @Published var live=false {
-        didSet {if !live {peakMeter.reset();if soloID != nil {solo(nil)}}}
+        didSet {if !live {endInspect();peakMeter.reset();if soloID != nil {solo(nil)}}}
     }
     @Published var message=""
     @Published var device=String(cString:outputName())
@@ -831,6 +848,7 @@ class Model:ObservableObject {
         stereoResponse(baseFilters,hz,baseRate)
     }
     func update(){
+        endInspect()
         if loadedHeadphone != profile.headphoneID {
             cachedTarget=nil
             loadedHeadphone=profile.headphoneID
@@ -1824,6 +1842,9 @@ struct Editor:View {
                             Text(m.profile.bands.count==1 ? "1 band":"\(m.profile.bands.count) bands").foregroundStyle(.secondary)
                             Spacer()
                             if m.parametricOpen {
+                                Label("Hold I to inspect",systemImage:"ear")
+                                    .foregroundStyle(m.inspecting != nil ? mint:Color.secondary)
+                                    .help("Select a band number and hold I with Live EQ on. Release to return to full-range playback.")
                                 Button("Zero gains"){
                                     var p=m.profile
                                     for i in p.bands.indices {
@@ -1944,6 +1965,14 @@ struct Editor:View {
             PlotTools(m:m)
             HStack(spacing:0){
                 Plot(m:m).equatable()
+                    .overlay(alignment:.top) {
+                        if let band=m.inspecting {
+                            Label(String(format:"Inspecting · %.1f Hz · Q %.3g",band.hz,band.q),systemImage:"ear.fill")
+                                .font(.callout.weight(.semibold)).monospacedDigit()
+                                .foregroundStyle(.black).padding(.horizontal,12).padding(.vertical,5)
+                                .background(mint,in:Capsule()).padding(.top,6).allowsHitTesting(false)
+                        }
+                    }
                 if m.showLevels {
                     let gr=m.limiterEnabled && m.meterGR
                     Divider().padding(.vertical,10).padding(.trailing,4)
@@ -2004,7 +2033,8 @@ struct Editor:View {
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.willExitFullScreenNotification)){_ in
             m.expanded=false;m.enteredFullScreen=false
         }
-        .onDisappear {m.toneEditing(false)}
+        .background(InspectKeys(model:m).frame(width:0,height:0))
+        .onDisappear {m.endInspect();m.toneEditing(false)}
         .alert("Contour",isPresented:Binding(get:{!m.message.isEmpty},set:{_ in m.message=""})){Button("OK"){} }message:{Text(m.message)}
         .sheet(item:$m.library){browser in
             LibraryBrowser(search:browser,close:{m.library=nil}){p in
