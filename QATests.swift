@@ -356,6 +356,56 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         checkQA(m.inspecting?.id==selected && m.inspecting != nil)
         snapshot("inspect",930,870)
         NSApp.sendEvent(key(.keyUp))
+        m.rate=44100
+        let panel=PersonalPanel(m:m)
+        var tone=Tone()
+        tone.personal=tone.personalBands
+        tone.usePersonal=true
+        m.profile.toneSettings=tone
+        m.editingPersonal=true
+        func expectInspect(_ hz:Double,_ q:Double){
+            let actual=inspectTestFilter()
+            let omega=2*Double.pi*hz/m.rate
+            let alpha=sin(omega)/(2*q)
+            print("Inspect expected",hz,q,"got",m.inspecting?.hz ?? 0,m.inspecting?.q ?? 0)
+            checkQA(m.inspecting?.hz==hz && m.inspecting?.q==q)
+            checkQA(abs(actual.a1+2*cos(omega)/(1+alpha))<1e-10)
+            checkQA(abs(actual.a2-(1-alpha)/(1+alpha))<1e-10)
+        }
+        for (i,band) in tone.personalBands.enumerated(){
+            panel.hover(i,true)
+            NSApp.sendEvent(key(.keyDown))
+            expectInspect(band.hz,band.q)
+            NSApp.sendEvent(key(.keyUp))
+            panel.hover(i,false)
+            checkQA(inspectTestFilter().b0==0)
+        }
+        checkQA(m.profile.toneSettings==tone && m.selected==selected)
+        panel.binding(3,\.hz,1).wrappedValue=3481
+        panel.binding(3,\.q,1000).wrappedValue=2.375
+        NSApp.sendEvent(key(.keyDown))
+        expectInspect(3481,2.375)
+        for i in [4,0,3,2,1] {
+            panel.hover(i,true)
+            let band=m.profile.toneSettings.personalBands[i]
+            expectInspect(band.hz,band.q)
+            panel.hover(i,false)
+        }
+        NSApp.sendEvent(key(.keyUp))
+        m.profile.toneSettings=Tone(midHz:830)
+        for (i,hz,q) in [(0,120.0,0.707),(2,830.0,0.8),(4,4000.0,0.707)] {
+            panel.hover(i,true)
+            NSApp.sendEvent(key(.keyDown))
+            expectInspect(hz,q)
+            NSApp.sendEvent(key(.keyUp))
+            panel.hover(i,false)
+        }
+        for b in [preset.bands[3],preset.bands[0]] {
+            m.selected=b.id
+            NSApp.sendEvent(key(.keyDown))
+            expectInspect(b.hz,b.q)
+            NSApp.sendEvent(key(.keyUp))
+        }
         checkQA(m.inspecting==nil)
         m.live=false
         w.contentView=nil

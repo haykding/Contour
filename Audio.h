@@ -42,6 +42,7 @@ int readSpectrum(float *out,int count,double rate,double top);
 int testEQ(void);
 #ifdef CONTOUR_QA
 double comparisonTestGain(void);
+Filter inspectTestFilter(void);
 #endif
 #ifdef __cplusplus
 }

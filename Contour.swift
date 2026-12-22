@@ -548,9 +548,10 @@ class Model:ObservableObject {
         didSet {save("parametricOpen",parametricOpen)}
     }
     @Published var hoveredTone:Int?
-    var previewTone:Band? {
+    var previewTone:Band? {hoveredTone.flatMap(toneBand)}
+    func toneBand(_ i:Int)->Band? {
         let t=profile.toneSettings
-        guard let i=hoveredTone,soloID==nil,!t.bypass else {return nil}
+        guard (0..<5).contains(i),soloID==nil,!t.bypass else {return nil}
         if t.usePersonal {return t.personalBands[i]}
         switch i {
         case 0:return Band(hz:120,gain:t.bass,q:0.707,kind:2)
@@ -695,7 +696,13 @@ class Model:ObservableObject {
     }
     var shapes = [Int:[Double]]()
     var frequencies = [Double]()
-    @Published var profile = Profile.working {didSet { update() }}
+    @Published var profile = Profile.working {didSet {
+        if oldValue.toneSettings.usePersonal != profile.toneSettings.usePersonal || profile.toneSettings.bypass {
+            selectedTone=nil
+            hoveredTone=nil
+        }
+        update()
+    }}
     @Published var saved = load("saved",[Profile]()) {didSet {save("saved",saved)}}
     var dragging:UUID?
     var dragAxis:DBAxis?
@@ -719,21 +726,40 @@ class Model:ObservableObject {
     @Published var name=""
     @Published var octaves=false
     @Published private(set) var inspecting:Band?
-    var inspectBand:Band? {
-        profile.bands.first { $0.id==selected && $0.enabled && $0.hz>=10 && $0.hz<=rate*0.499 && $0.q>=0.1 && $0.q<=100 }
+    // Tone slots are independent of parametric UUIDs, including at zero gain.
+    @Published var selectedTone:Int?
+    private(set) var inspectingTone:Int?
+    func toneName(_ index:Int)->String {
+        profile.toneSettings.usePersonal ? ["Sub-bass","Bass","Mid","Presence","Air"][index] : ["Bass","","Mid","","Treble"][index]
     }
     func beginInspect()->Bool {
-        guard live,!bypassed,inspecting==nil,let band=inspectBand else {return false}
+        guard live,!bypassed,inspecting==nil else {return false}
+        return previewInspect(hoveredTone ?? selectedTone)
+    }
+    @discardableResult func previewInspect(_ index:Int?)->Bool {
+        let target:Band?
+        if let index {target=toneBand(index)}
+        else {target=profile.bands.first{$0.id==selected && $0.enabled}}
+        guard let band=target,band.hz>=10,band.hz<=rate*0.499,(0.1...100).contains(band.q) else {
+            endInspect()
+            return false
+        }
+        if inspectingTone==index,inspecting==band {return true}
         setFrequencyInspect(band.hz,band.q,rate)
+        inspectingTone=index
         inspecting=band
         return true
     }
     func endInspect(){
         guard inspecting != nil else {return}
         setFrequencyInspect(0,0,0)
+        inspectingTone=nil
         inspecting=nil
     }
-    @Published var selected:UUID? {didSet {if oldValue != selected {endInspect()}}}
+    @Published var selected:UUID? {didSet {
+        if selectedTone != nil {selectedTone=nil}
+        if oldValue != selected {endInspect()}
+    }}
     @Published var live=false {
         didSet {if !live {endInspect();peakMeter.reset();if soloID != nil {solo(nil)}}}
     }
@@ -1688,6 +1714,7 @@ struct PersonalPanel:View {
             next.personal=bands
             next.usePersonal=true
             next.bypass=false
+            if m.selectedTone != index {m.selectedTone=index}
             if next != tone {m.profile.toneSettings=next}
             if !m.samples.isEmpty && !m.showPrediction {m.showPrediction=true}
         })
@@ -1700,8 +1727,19 @@ struct PersonalPanel:View {
             }.help("Double-click to reset "+label+" to 0 dB")
     }
     func hover(_ i:Int,_ inside:Bool){
-        if inside {m.hoveredTone=i}
+        if inside {
+            m.hoveredTone=i
+            if m.inspecting != nil {m.previewInspect(i)}
+        }
         else if m.hoveredTone==i {m.hoveredTone=nil}
+    }
+    func toneLabel(_ index:Int)->some View {
+        Button(m.toneName(index)){
+            NSApp.keyWindow?.makeFirstResponder(nil)
+            m.selectedTone=index
+        }.buttonStyle(.plain)
+        .foregroundStyle(m.hoveredTone==index ? Color.cyan:m.selectedTone==index ? mint:.primary)
+        .help("Select this band or hover and hold I to inspect its frequency range.")
     }
     var layoutPicker:some View {
         Picker("Layout",selection:Binding(get:{tone.usePersonal},set:{enabled in
@@ -1724,8 +1762,7 @@ struct PersonalPanel:View {
             ForEach(0..<5,id:\.self){i in
                 let band=bands[i]
                 GridRow {
-                    Text(names[i]).font(.headline).gridColumnAlignment(.leading)
-                        .foregroundStyle(m.hoveredTone==i ? Color.cyan:.primary)
+                    toneLabel(i).font(.headline).gridColumnAlignment(.leading)
                     Text(i==0 ? "Low shelf":i==4 ? "High shelf":"Bell").foregroundStyle(.secondary)
                     SectionView(key:band.hz){
                         NumberBox(value:binding(i,\.hz,1),limits:20...20000,step:1).frame(width:98)
@@ -1744,6 +1781,8 @@ struct PersonalPanel:View {
     func toneControl(_ title:String,_ frequency:String?,_ key:WritableKeyPath<Tone,Double>)->some View {
         let gain=Binding<Double>(get:{m.profile.toneSettings[keyPath:key]},set:{value in
             var tone=m.profile.toneSettings
+            let index=key == \.bass ? 0:key == \.mid ? 2:4
+            if m.selectedTone != index {m.selectedTone=index}
             tone[keyPath:key]=(value*10).rounded()/10
             tone.bypass=false
             guard tone != m.profile.toneSettings else {return}
@@ -1752,13 +1791,14 @@ struct PersonalPanel:View {
         })
         return VStack(spacing:4){
             HStack(spacing:5){
-                Text(title).font(.headline)
+                toneLabel(key == \.bass ? 0:key == \.mid ? 2:4).font(.headline)
                 Spacer()
                 if let frequency {
                     Text(frequency).foregroundStyle(.secondary)
                 } else {
                     NumberBox(value:Binding(get:{m.profile.toneSettings.midHz},set:{hz in
                         var tone=m.profile.toneSettings
+                        m.selectedTone=2
                         tone.midHz=hz.rounded()
                         tone.bypass=false
                         m.profile.toneSettings=tone
@@ -1784,7 +1824,7 @@ struct PersonalPanel:View {
                     let band=bands[i]
                     VStack(spacing:2){
                         HStack{
-                            Text(names[i]).font(.callout.bold())
+                            toneLabel(i).font(.callout.bold())
                             Spacer()
                             Text(String(format:"%+.1f",band.gain)).monospacedDigit().foregroundStyle(mint)
                         }
@@ -1807,6 +1847,11 @@ struct PersonalPanel:View {
                 if m.editingPersonal {layoutPicker}
                 else {Text(tone.usePersonal ? "Five bands":"Simple").foregroundStyle(.secondary)}
                 Spacer()
+                if m.live && !m.bypassed && !tone.bypass && m.soloID==nil {
+                    Label("Hold I to inspect",systemImage:"ear").font(.callout)
+                        .foregroundStyle(m.inspectingTone != nil ? mint:Color.secondary)
+                        .help("Hover a band or click its name. Hold I and move between bands to compare.")
+                }
                 Button(tone.bypass ? "Enable tone":"Bypass tone"){
                     m.profile.toneSettings.bypass.toggle()
                     m.showPrediction = !m.samples.isEmpty
@@ -1967,7 +2012,7 @@ struct Editor:View {
                 Plot(m:m).equatable()
                     .overlay(alignment:.top) {
                         if let band=m.inspecting {
-                            Label(String(format:"Inspecting · %.1f Hz · Q %.3g",band.hz,band.q),systemImage:"ear.fill")
+                            Label((m.inspectingTone.map(m.toneName) ?? "Inspecting")+String(format:" · %.1f Hz · Q %.3g",band.hz,band.q),systemImage:"ear.fill")
                                 .font(.callout.weight(.semibold)).monospacedDigit()
                                 .foregroundStyle(.black).padding(.horizontal,12).padding(.vertical,5)
                                 .background(mint,in:Capsule()).padding(.top,6).allowsHitTesting(false)

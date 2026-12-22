@@ -241,6 +241,11 @@ static OSStatus render(AudioObjectID,const AudioTimeStamp*,const AudioBufferList
     return 0;
 }
 #ifdef CONTOUR_QA
+// Offline QA only. Consume the request through the real render callback.
+Filter inspectTestFilter(){
+    comparisonTestGain();
+    return inspection.mix ? inspection.active.filter : Filter{};
+}
 // Read the actual Swift-configured stereo path offline after transitions settle.
 double comparisonTestGain(){
     static bool prepared=false;
