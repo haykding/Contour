@@ -16,6 +16,8 @@ When the app starts or the default output changes, a matching assignment loads i
 
 ### Keyboard shortcuts
 
+Open **Help → Keyboard Shortcuts** with **⌘/**. The **?** button under the graph opens the same reference while editing curves.
+
 | Action | In Contour | Optional global shortcut |
 |---|---|---|
 | Show editor | ⌘1 | |
@@ -213,7 +215,13 @@ Choose **Edit curves** in Personal EQ to display the individual bands on the mai
 - Drag sideways for frequency, or hold Shift while dragging to keep the frequency fixed. In Simple, only Mid can move sideways.
 - In Five bands, hold Option and drag up for higher Q or down for lower Q.
 
-Changes apply immediately. **Done** leaves curve editing and restores the previous graph scale and parametric filter visibility.
+Hover over a letter to see its settings and available gestures. Hold **Shift** before dragging to see the fixed frequency line. Hold **Option** in Five bands to preview the approximate bandwidth. Press **Esc** during a drag to restore its starting values.
+
+With Live EQ active and matched bypass off, hold **I** over a handle to listen to its frequency range. The graph dims frequencies outside the highlighted region. Release **I** to return to normal playback.
+
+Right-click a letter to inspect for four seconds, edit precise values, reset gain, restore the band defaults or disable the band. **Esc** stops the preview early. Disabled bands keep their settings and display a gray handle and a crossed-out name. Right-click again and choose **Enable band** to restore processing.
+
+Drag changes apply immediately. **Done** leaves curve editing and restores the previous graph scale and parametric filter visibility.
 
 ![Five Personal EQ bands below the Warm target and predicted response](images/stereo-meters.png)
 

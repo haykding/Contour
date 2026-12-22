@@ -18,7 +18,7 @@ struct InspectKeys:NSViewRepresentable {
             heldCode=nil
             model?.endInspect()
         }
-        @objc func lostFocus(_ note:Notification){cancel()}
+        @objc func lostFocus(_ note:Notification){cancel();model?.curveSurface?.cancelDrag()}
         override func viewDidMoveToWindow(){
             super.viewDidMoveToWindow()
             let center=NotificationCenter.default
@@ -31,19 +31,27 @@ struct InspectKeys:NSViewRepresentable {
             for name in [NSApplication.willResignActiveNotification,NSMenu.didBeginTrackingNotification] {
                 center.addObserver(self,selector:#selector(lostFocus),name:name,object:nil)
             }
-            monitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp,.leftMouseDown,.rightMouseDown]){[weak self] event in
+            monitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp,.leftMouseDown,.rightMouseDown,.flagsChanged]){[weak self] event in
                 guard let self else {return event}
                 return self.handle(event) ? nil:event
             }
         }
         func handle(_ event:NSEvent)->Bool {
+            if event.type == .flagsChanged {
+                if window?.isKeyWindow==true {model?.curveSurface?.updateHit(event.modifierFlags)}
+                return false
+            }
+            if event.type == .keyDown,event.keyCode==kVK_Escape,window===event.window {
+                if let surface=model?.curveSurface,surface.gesture != nil {surface.cancelDrag();return true}
+                if model?.menuPreview != nil {cancel();return true}
+            }
             if event.type == .keyUp {
                 guard event.keyCode==heldCode else {return false}
                 cancel()
                 return true
             }
             guard event.type == .keyDown else {
-                if heldCode != nil {cancel()}
+                if heldCode != nil || model?.menuPreview != nil {cancel()}
                 return false
             }
             if let heldCode {
@@ -233,6 +241,9 @@ struct UtilityCommands:Commands {
     @ObservedObject var m:Model
     @Environment(\.openWindow) var openWindow
     var body:some Commands {
+        CommandGroup(after:.help){
+            Button("Keyboard Shortcuts"){openWindow(id:"shortcuts")}.keyboardShortcut("/",modifiers:.command)
+        }
         CommandGroup(after:.newItem){
             FileActions(m:m)
             Button("Export Equalizer APO…"){m.exportPreset(.apo)}.keyboardShortcut("e",modifiers:[.command,.shift])
@@ -327,5 +338,64 @@ struct ShortcutMenu:View {
             Text("Matched bypass    ⌃⌥⌘B")
             Text("Switch A/B    ⌃⌥⌘X")
         }
+    }
+}
+
+struct ShortcutGuide:View {
+    private func group(_ title:String,_ rows:[(String,String)])->some View {
+        VStack(alignment:.leading,spacing:7){
+            Text(title).font(.headline).foregroundStyle(mint)
+            ForEach(rows.indices,id:\.self){i in
+                HStack {
+                    Text(rows[i].0)
+                    Spacer()
+                    Text(rows[i].1).font(.system(size:12,weight:.medium,design:.rounded))
+                        .padding(.horizontal,7).padding(.vertical,3)
+                        .background(.white.opacity(0.09),in:RoundedRectangle(cornerRadius:5))
+                }
+            }
+        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+    }
+    var body:some View {
+        HStack(alignment:.top,spacing:14){
+            VStack(spacing:14){
+                group("Personal EQ · Edit curves",[("Gain","↕ Drag"),("Frequency","↔ Drag"),("Lock frequency","⇧ Drag"),("Q · Five bands","⌥ ↕ Drag"),("Band options","Right-click"),("Inspect · Live EQ","Hold I"),("Cancel drag or preview","Esc")])
+                group("Playback",[("Live EQ","⇧⌘L"),("Matched bypass","⇧⌘B"),("Switch A/B","⇧⌘X"),("Spectrum","⌥⌘S")])
+            }
+            VStack(spacing:14){
+                group("Windows and presets",[("Show Contour","⌘1"),("Keyboard shortcuts","⌘/"),("Headphone presets","⇧⌘H"),("Import preset","⇧⌘I"),("Export Equalizer APO","⇧⌘E")])
+                group("Calibration",[("Undo","⌘Z"),("Redo","⇧⌘Z")])
+                group("Optional global shortcuts",[("Live EQ","⌃⌥⌘L"),("Matched bypass","⌃⌥⌘B"),("Switch A/B","⌃⌥⌘X")])
+            }
+        }.frame(width:610).padding(20).preferredColorScheme(.dark)
+    }
+}
+
+struct CurveBar:View {
+    @ObservedObject var m:Model
+    @Environment(\.openWindow) var openWindow
+    func hint(_ keys:String,_ label:String)->some View {
+        HStack(spacing:4){
+            Text(keys).fontWeight(.semibold).padding(.horizontal,5).padding(.vertical,2)
+                .background(.white.opacity(0.1),in:RoundedRectangle(cornerRadius:4))
+            Text(label).foregroundStyle(.secondary)
+        }.fixedSize()
+    }
+    var body:some View {
+        HStack(spacing:10){
+            if let i=m.hoveredTone ?? m.selectedTone,let b=m.toneBand(i){
+                Text(m.toneName(i)+String(format:"  %.0f Hz  %+.1f dB  Q %.3g",b.hz,b.gain,b.q))
+                    .monospacedDigit().foregroundStyle(toneColors[i]).lineLimit(1).minimumScaleFactor(0.8)
+            } else {Text("Personal EQ").foregroundStyle(mint)}
+            Spacer(minLength:0)
+            hint("↕","Gain")
+            hint("↔",m.profile.toneSettings.usePersonal ? "Hz":"Mid Hz")
+            hint("⇧ Drag","Gain only")
+            if m.profile.toneSettings.usePersonal {hint("⌥ Drag","Q")}
+            hint("Hold I",m.live && !m.bypassed ? "Inspect":"Inspect · EQ off")
+            Button{openWindow(id:"shortcuts")}label:{Image(systemName:"questionmark.circle")}
+                .help("Keyboard Shortcuts (⌘/)").accessibilityLabel("Keyboard Shortcuts")
+            Button("Done"){m.editToneCurves=false}
+        }.font(.caption).padding(.horizontal,18)
     }
 }

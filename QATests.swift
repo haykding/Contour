@@ -266,7 +266,7 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         m.showFilters=true
         m.zoom=3
         let original=m.profile.bands
-        func dragTone(_ i:Int,_ dx:Double,_ dy:Double,_ flags:NSEvent.ModifierFlags=[]){
+        func dragTone(_ i:Int,_ dx:Double,_ dy:Double,_ flags:NSEvent.ModifierFlags=[],cancel:Bool=false){
             RunLoop.main.run(until:Date(timeIntervalSinceNow:0.07))
             let plot=surface(host)!,scale=plot.scale!
             let p=scale.tonePoint(m.toneBand(i)!)
@@ -278,6 +278,14 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
             checkQA(m.selectedTone==i && m.dragAxis==scale.axis)
             let end=CGPoint(x:p.x+dx,y:p.y+dy)
             send(.leftMouseDragged,end)
+            if cancel {
+                let listener=InspectKeys.Listener()
+                listener.model=m
+                host.addSubview(listener)
+                let escape=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:53)!
+                checkQA(listener.handle(escape))
+                listener.removeFromSuperview()
+            }
             send(.leftMouseUp,end)
             checkQA(m.dragAxis==nil && Profile.working==m.profile && m.profile.bands==original)
         }
@@ -292,7 +300,42 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         dragTone(2,20,-48,.option)
         checkQA(m.toneBand(2)?.q==2*mid.q && m.toneBand(2)?.hz==mid.hz && m.toneBand(2)?.gain==mid.gain)
         checkFields()
+        let savedTone=m.profile.toneSettings
+        dragTone(2,15,-12,cancel:true)
+        checkQA(m.profile.toneSettings==savedTone)
+        let graph=surface(host)!
+        let center=graph.scale!.tonePoint(m.toneBand(2)!)
+        graph.cursorPoint=center
+        graph.updateHit([])
+        checkQA(m.hoveredTone==2)
+        let menu=graph.bandMenu(center)!
+        checkQA(!menu.item(withTag:0)!.isEnabled)
+        func action(_ tag:Int){graph.bandAction(menu.item(withTag:tag)!)}
+        action(1)
+        checkQA(m.toneDialog?.band==m.toneBand(2))
+        m.toneDialog=nil
+        action(4)
+        checkQA(m.profile.toneSettings.muted(2) && Profile.working==m.profile && m.profile.toneSettings.filters.count==4)
+        action(4)
+        checkQA(m.profile.toneSettings==savedTone)
+        action(2)
+        checkQA(m.toneBand(2)?.gain==0 && m.toneBand(2)?.hz==mid.hz)
+        action(3)
+        checkQA(m.toneBand(2)==Tone().personalBands[2])
+        m.profile.toneSettings=savedTone
+        graph.cursorPoint=nil
+        graph.updateHit([])
+        checkQA(m.hoveredTone==nil)
         snapshot("personal-curves",840,830)
+        snapshot("curve-help",845,695)
+        let guide=NSHostingView(rootView:ShortcutGuide())
+        let helpWindow=NSWindow(contentRect:CGRect(origin:.zero,size:guide.fittingSize),styleMask:.borderless,backing:.buffered,defer:false)
+        helpWindow.contentView=guide
+        guide.layoutSubtreeIfNeeded()
+        let bitmap=guide.bitmapImageRepForCachingDisplay(in:guide.bounds)!
+        guide.cacheDisplay(in:guide.bounds,to:bitmap)
+        try! bitmap.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/qa-shortcuts.png"))
+        print("PASS: curve hover, menu actions, reversible mute, Escape drag rollback.")
         dragTone(2,40,-200,.shift)
         checkQA(m.toneBand(2)?.gain==9 && m.toneBand(2)?.hz==mid.hz)
         m.profile.toneSettings=Tone()
@@ -321,6 +364,16 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:width,height:height),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView=view
         view.layoutSubtreeIfNeeded()
+        if name=="curve-help" {
+            func hover(_ v:NSView){
+                if let s=v as? Tracking.Surface {
+                    s.cursorPoint=s.scale!.tonePoint(m.toneBand(2)!)
+                    s.hit=2
+                }
+                v.subviews.forEach(hover)
+            }
+            hover(view)
+        }
         if name.hasPrefix("visual-"){
             func inject(_ v:NSView){
                 if let display=v as? StereoMeterView.Display {
@@ -360,6 +413,14 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         }
         checkQA(!keys.handle(key(.keyDown)))
         m.live=true
+        m.previewFromMenu(2)
+        checkQA(m.inspectingTone==2 && m.menuPreview != nil)
+        NotificationCenter.default.post(name:NSWindow.didResignKeyNotification,object:w)
+        checkQA(m.inspecting==nil && m.menuPreview==nil)
+        m.previewFromMenu(2)
+        RunLoop.main.run(until:Date(timeIntervalSinceNow:4.25))
+        checkQA(m.inspecting==nil && m.menuPreview==nil)
+        print("PASS: timed Inspect and early cancellation on focus loss.")
         checkQA(!keys.handle(key(.keyDown,.command)))
         let text=NSTextView()
         keys.addSubview(text)

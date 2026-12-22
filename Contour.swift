@@ -28,6 +28,13 @@ struct Tone: Codable, Equatable {
     var bypass = false
     var personal:[Band]?
     var usePersonal=false
+    // Separate slots for Simple and Five bands. Missing in older presets.
+    var mutedSlots:Int?
+    func muted(_ i:Int)->Bool {((mutedSlots ?? 0) & (1 << (i + (usePersonal ? 5:0)))) != 0}
+    mutating func toggleMute(_ i:Int){
+        let mask=(mutedSlots ?? 0) ^ (1 << (i + (usePersonal ? 5:0)))
+        mutedSlots=mask == 0 ? nil:mask
+    }
     var personalBands:[Band] {
         personal ?? [
             Band(hz:bass==0 ? 55:120,gain:bass,q:0.707,kind:2),
@@ -45,11 +52,11 @@ struct Tone: Codable, Equatable {
     }
     var filters: [Band] {
         if bypass { return [] }
-        if usePersonal {return personalBands.filter{$0.gain != 0}}
+        if usePersonal {return personalBands.enumerated().compactMap{!muted($0.offset) && $0.element.gain != 0 ? $0.element:nil}}
         var result = [Band]()
-        if bass != 0 { result.append(Band(hz:120,gain:bass,q:0.707,kind:2)) }
-        if mid != 0 { result.append(Band(hz:midHz,gain:mid,q:0.8)) }
-        if treble != 0 { result.append(Band(hz:4000,gain:treble,q:0.707,kind:3)) }
+        if !muted(0) && bass != 0 { result.append(Band(hz:120,gain:bass,q:0.707,kind:2)) }
+        if !muted(2) && mid != 0 { result.append(Band(hz:midHz,gain:mid,q:0.8)) }
+        if !muted(4) && treble != 0 { result.append(Band(hz:4000,gain:treble,q:0.707,kind:3)) }
         return result
     }
 }
@@ -57,6 +64,7 @@ struct Tone: Codable, Equatable {
 extension Tone {
     init(from decoder:Decoder) throws {
         let values = try decoder.container(keyedBy:CodingKeys.self)
+        mutedSlots=try values.decodeIfPresent(Int.self,forKey:.mutedSlots)
         personal=try values.decodeIfPresent([Band].self,forKey:.personal)
         usePersonal=try values.decodeIfPresent(Bool.self,forKey:.usePersonal) ?? false
         guard personal.map(Tone.valid) ?? !usePersonal else {
@@ -705,7 +713,11 @@ class Model:ObservableObject {
         update()
     }}
     @Published var saved = load("saved",[Profile]()) {didSet {save("saved",saved)}}
-    @Published var editToneCurves=false
+    @Published var editToneCurves=false {didSet {if !editToneCurves {hoveredTone=nil;endInspect()}}}
+    @Published var toneDialog:ToneDialog?
+    weak var curveSurface:Tracking.Surface?
+    var menuPreview:DispatchWorkItem?
+
     var toneCurvesActive:Bool {editToneCurves && soloID==nil && !profile.toneSettings.bypass}
     var dragging:UUID?
     var dragAxis:DBAxis?
@@ -755,6 +767,7 @@ class Model:ObservableObject {
         return true
     }
     func endInspect(){
+        menuPreview?.cancel();menuPreview=nil
         guard inspecting != nil else {return}
         setFrequencyInspect(0,0,0)
         inspectingTone=nil
@@ -998,10 +1011,17 @@ struct Tracking: NSViewRepresentable {
     var end:()->Void
     var track:(CGPoint,Bool)->Void
     class Surface:HoverSurface {
-        private var gesture:ToneGesture?
+        var gesture:ToneGesture?
+        var beforeDrag:Tone?
+        var modifiers:NSEvent.ModifierFlags=[]
+        var hit:Int?
+        func cancelDrag(){
+            if let beforeDrag,gesture != nil {model?.profile.toneSettings=beforeDrag}
+            finishTone()
+        }
         private func finishTone(){
             guard gesture != nil else {return}
-            gesture=nil
+            gesture=nil;beforeDrag=nil
             model?.dragAxis=nil
             model?.toneEditing(false)
             model?.objectWillChange.send()
@@ -1012,11 +1032,22 @@ struct Tracking: NSViewRepresentable {
             super.viewWillMove(toWindow:newWindow)
         }
         override func draw(_ dirtyRect:NSRect){
-            if gesture==nil {super.draw(dirtyRect)}
+            if !drawCurveHelp() {super.draw(dirtyRect)}
         }
         var end:(()->Void)?
+        override func mouseMoved(with event:NSEvent){
+            super.mouseMoved(with:event)
+            updateHit(event.modifierFlags)
+        }
+        override func mouseExited(with event:NSEvent){
+            super.mouseExited(with:event)
+            updateHit([])
+        }
+        override func menu(for event:NSEvent)->NSMenu? {
+            bandMenu(convert(event.locationInWindow,from:nil))
+        }
         override func mouseUp(with event:NSEvent){
-            if gesture != nil {finishTone()} else {end?()}
+            if gesture != nil {finishTone();mouseMoved(with:event)} else {end?()}
         }
         var track:((CGPoint,Bool)->Void)?
         override func mouseDown(with event:NSEvent){
@@ -1028,13 +1059,14 @@ struct Tracking: NSViewRepresentable {
             m.endInspect()
             m.selectedTone=hit
             guard let band=m.toneBand(hit) else {return}
+            beforeDrag=m.profile.toneSettings
             m.dragAxis=scale.axis
             m.toneEditing(true)
             gesture=ToneGesture(index:hit,band:band,start:point,scale:scale,five:m.profile.toneSettings.usePersonal,flags:event.modifierFlags)
             needsDisplay=true
         }
         override func mouseDragged(with event:NSEvent){
-            mouseMoved(with:event)
+            super.mouseMoved(with:event)
             let point=convert(event.locationInWindow,from:nil)
             if let gesture {if let model {gesture.apply(point,model)}}
             else if model?.toneCurvesActive != true {track?(point,false)}
@@ -1042,7 +1074,7 @@ struct Tracking: NSViewRepresentable {
 
     }
     func makeNSView(context:Context)->Surface{Surface()}
-    func updateNSView(_ view:Surface,context:Context){view.end=end;view.track=track;view.scale=scale;view.model=model;if view.cursorPoint != nil {view.needsDisplay=true}}
+    func updateNSView(_ view:Surface,context:Context){view.end=end;view.track=track;view.scale=scale;view.model=model;model.curveSurface=view;if !model.toneCurvesActive {view.hit=nil};if view.cursorPoint != nil || model.toneCurvesActive {view.needsDisplay=true}}
 }
 private struct GridKey:Equatable {
     let size:CGSize
@@ -1056,6 +1088,7 @@ private struct GridKey:Equatable {
 }
 struct Plot:View,Equatable {
     let emphasized:GraphCurve?
+    let listening:Band?
     let focusedTone:Int?
     let preview:Band?
     let m:Model
@@ -1067,6 +1100,7 @@ struct Plot:View,Equatable {
     init(m:Model){
         self.m=m
         emphasized=m.emphasis
+        listening=m.inspecting
         focusedTone=m.toneCurvesActive ? m.hoveredTone ?? m.selectedTone:nil
         preview=m.toneCurvesActive ? nil:m.previewTone
         revision=m.plotRevision
@@ -1076,7 +1110,7 @@ struct Plot:View,Equatable {
         lock=m.dragAxis
     }
     static func ==(a:Self,b:Self)->Bool {
-        a.m === b.m && a.focusedTone==b.focusedTone && a.emphasized==b.emphasized && a.preview==b.preview && a.revision==b.revision && a.selection==b.selection && a.layers==b.layers && a.lock==b.lock && a.zoom==b.zoom
+        a.m === b.m && a.listening==b.listening && a.focusedTone==b.focusedTone && a.emphasized==b.emphasized && a.preview==b.preview && a.revision==b.revision && a.selection==b.selection && a.layers==b.layers && a.lock==b.lock && a.zoom==b.zoom
     }
     var body:some View{
         GeometryReader{geo in
@@ -1788,7 +1822,7 @@ struct PersonalPanel:View {
                 if m.toneCurvesActive {
                     Circle().fill(toneColors[index]).frame(width:8,height:8)
                 }
-                Text(m.toneName(index))
+                Text(m.toneName(index)).strikethrough(tone.muted(index))
             }
         }.buttonStyle(.plain)
         .accessibilityLabel(m.toneName(index))
@@ -1916,6 +1950,7 @@ struct PersonalPanel:View {
                 }.disabled(m.profile.tone==nil)
                 Button {
                     var next=tone
+                    for i in 0..<5 where next.muted(i) {next.toggleMute(i)}
                     if next.usePersonal {next.personal=Tone().personalBands}
                     else {next.bass=0;next.mid=0;next.midHz=1000;next.treble=0}
                     next.bypass=false
@@ -2066,18 +2101,6 @@ struct Editor:View {
         VStack(spacing:6){
             GraphHeader(m:m)
             PlotTools(m:m)
-            if m.toneCurvesActive {
-                HStack {
-                    if let i=m.hoveredTone ?? m.selectedTone,let b=m.toneBand(i){
-                        Text(m.toneName(i)+String(format:"  %.0f Hz   %+.1f dB   Q %.3g",b.hz,b.gain,b.q))
-                            .foregroundStyle(toneColors[i]).monospacedDigit()
-                    } else {Text("Personal EQ").foregroundStyle(mint)}
-                    Spacer()
-                    Text(m.profile.toneSettings.usePersonal ? "Drag for Hz / dB   ·   ⇧ Gain only   ·   ⌥ Drag vertically for Q":"Drag for gain   ·   Move Mid sideways for Hz")
-                        .foregroundStyle(.secondary)
-                    Button("Done"){m.editToneCurves=false}
-                }.font(.caption).padding(.horizontal,18)
-            }
             HStack(spacing:0){
                 Plot(m:m).equatable()
                     .overlay(alignment:.top) {
@@ -2095,6 +2118,7 @@ struct Editor:View {
                         .frame(width:gr ? 111:84).padding(.trailing,12)
                 }
             }
+            if m.toneCurvesActive {CurveBar(m:m)}
             if m.hasFit && !m.expanded {
                 SectionView(key:CorrectionKey(draft:m.draft,pending:m.pending,editing:m.editingTarget)){correctionPanel}.equatable()
             }
@@ -2151,6 +2175,7 @@ struct Editor:View {
         .background(InspectKeys(model:m).frame(width:0,height:0))
         .onDisappear {m.endInspect();m.toneEditing(false)}
         .alert("Contour",isPresented:Binding(get:{!m.message.isEmpty},set:{_ in m.message=""})){Button("OK"){} }message:{Text(m.message)}
+        .sheet(item:$m.toneDialog){ToneEditor(m:m,dialog:$0)}
         .sheet(item:$m.library){browser in
             LibraryBrowser(search:browser,close:{m.library=nil}){p in
                 m.choose(p)
@@ -2231,6 +2256,7 @@ struct Editor:View {
     @StateObject private var model=Model()
     var body:some Scene{Window("Contour",id:"editor"){Editor(m:model)}.windowStyle(.hiddenTitleBar).defaultSize(width:930,height:870)
         .commands {UtilityCommands(m:model)}
+        Window("Keyboard Shortcuts",id:"shortcuts"){ShortcutGuide()}.windowResizability(.contentSize)
         MenuBarExtra("Contour",systemImage:"slider.horizontal.3"){
             StatusControls(m:model)
         }
