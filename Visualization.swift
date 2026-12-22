@@ -332,7 +332,7 @@ struct PlotTools:View {
             Menu {
                 Toggle("Spectrum analyzer",isOn:$m.showSpectrum)
                 Toggle("Stereo meters",isOn:$m.showLevels)
-                Toggle("Individual filters",isOn:$m.showFilters)
+                Toggle("Individual filters",isOn:$m.showFilters).disabled(m.toneCurvesActive)
                 Divider()
                 Menu("Solo filter"){
                     Button("All filters"){m.solo(nil)}
@@ -346,9 +346,9 @@ struct PlotTools:View {
                 Button("Reset graph view"){m.resetGraph()}
             }label:{Label("Layers",systemImage:"square.3.layers.3d")}.fixedSize()
             Divider().frame(height:16)
-            Picker("Y scale",selection:$m.zoom) {
+            Picker("Y scale",selection:Binding(get:{m.toneCurvesActive && m.zoom>0 ? max(12,m.zoom):m.zoom},set:{m.zoom=$0})) {
                 Text("Auto").tag(0)
-                ForEach([3,6,12,18,24,36,48],id:\.self){v in Text("±\(v) dB").tag(v)}
+                ForEach([3,6,12,18,24,36,48],id:\.self){v in Text("±\(v) dB").tag(v).disabled(m.toneCurvesActive && v<12)}
             }.labelsHidden().frame(width:92).help("Vertical scale in dB")
             Button(action:m.toggleExpanded){
                 Image(systemName:m.expanded ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right")
@@ -498,4 +498,83 @@ struct StereoMeterView:NSViewRepresentable {
         display.configure(live,pre,reduction)
     }
     static func dismantleNSView(_ display:Display,coordinator:()){display.configure(false,false,false)}
+}
+
+// Place shelves at their half-gain midpoint so the handle follows the curve.
+let toneColors:[Color]=[mint,.cyan,.orange,.pink,Color(red:0.74,green:0.68,blue:1)]
+extension PlotScale {
+    func tonePoint(_ b:Band)->CGPoint {
+        CGPoint(x:rect.minX+rect.width*log(b.hz/10)/log(top/10),
+                y:rect.minY+rect.height*axis.position(b.kind==0 ? b.gain:b.gain/2))
+    }
+    func toneHit(_ point:CGPoint,_ m:Model)->Int? {
+        var best:Int?,distance=16.0
+        for i in 0..<5 {
+            guard let b=m.toneBand(i) else {continue}
+            let p=tonePoint(b),d=hypot(p.x-point.x,p.y-point.y)
+            if d<distance || (i==m.selectedTone && d<=distance+1 && d<12) {
+                best=i
+                distance=d
+            }
+        }
+        return best
+    }
+    func drawTones(_ context:GraphicsContext,_ m:Model,_ focus:Int?){
+        var ctx=context
+        ctx.clip(to:Path(rect))
+        var slots=(0..<5).compactMap{i in m.toneBand(i).map{(i,$0)}}
+        if let j=slots.firstIndex(where:{$0.0==focus}) {slots.append(slots.remove(at:j))}
+        for (i,b) in slots where b.gain != 0 {
+            let filter=b.filter(m.rate),color=toneColors[i]
+            var line=Path()
+            for (j,hz) in m.frequencies.enumerated(){
+                let p=CGPoint(x:rect.minX+rect.width*log(hz/10)/log(top/10),
+                              y:rect.minY+rect.height*axis.position(response(filter,hz,m.rate)))
+                if j==0 {line.move(to:p)} else {line.addLine(to:p)}
+            }
+            ctx.stroke(line,with:.color(color.opacity(i==focus ? 1:0.8)),lineWidth:i==focus ? 2.6:1.6)
+            let zero=rect.minY+rect.height*axis.position(0)
+            guard let last=line.currentPoint else {continue}
+            line.addLine(to:CGPoint(x:last.x,y:zero))
+            line.addLine(to:CGPoint(x:rect.minX,y:zero))
+            line.closeSubpath()
+            ctx.fill(line,with:.color(color.opacity(i==focus ? 0.22:0.10)))
+        }
+        ctx=context
+        for (i,b) in slots {
+            let p=tonePoint(b)
+            let circle=Path(ellipseIn:CGRect(x:p.x-10,y:p.y-10,width:20,height:20))
+            ctx.stroke(circle,with:.color(i==focus ? .white:.black),lineWidth:i==focus ? 4:2)
+            ctx.fill(circle,with:.color(toneColors[i]))
+            ctx.draw(Text(String(m.toneName(i).prefix(1))).font(.system(size:11,weight:.bold)).foregroundColor(.black),at:p)
+        }
+    }
+}
+
+struct ToneGesture {
+    let index:Int,band:Band,start:CGPoint,scale:PlotScale,five:Bool,flags:NSEvent.ModifierFlags
+    func apply(_ point:CGPoint,_ m:Model){
+        var t=m.profile.toneSettings
+        guard m.toneCurvesActive,t.usePersonal==five else {return}
+        let dx=point.x-start.x,dy=point.y-start.y
+        var b=band
+        if five && flags.contains(.option) {
+            b.q=min(10,max(0.1,(band.q*pow(2,-dy/48)*1000).rounded()/1000))
+        } else {
+            let delta=(scale.db(point.y)-scale.db(start.y))*(band.kind==0 ? 1:2)
+            b.gain=min(9,max(-9,((band.gain+delta)*10).rounded()/10))
+            if !flags.contains(.shift) && (five || index==2) {
+                let hz=band.hz*pow(scale.top/10,dx/scale.rect.width)
+                b.hz=min(five ? 20000:4000,max(five ? 20:200,hz.rounded()))
+            }
+        }
+        if five {
+            var bands=t.personalBands
+            bands[index]=b
+            t.personal=bands
+        } else if index==0 {t.bass=b.gain}
+        else if index==2 {t.mid=b.gain;t.midHz=b.hz}
+        else {t.treble=b.gain}
+        if t != m.profile.toneSettings {m.profile.toneSettings=t}
+    }
 }

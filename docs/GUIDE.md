@@ -207,6 +207,14 @@ Select **Auto Flat** for the selected headphone correction, then adjust Bass, Mi
 
 Click the chevron beside **Personal EQ** to expand the controls below the graph. Choose **Five bands** to edit frequency, gain and Q directly in each row. Collapse the editor to keep only the quick gain sliders. Hover over a band to see its individual response in cyan. The tick below each slider marks 0 dB. Double-click the slider to reset just that gain. **Reset** restores the selected layout’s defaults.
 
+Choose **Edit curves** in Personal EQ to display the individual bands on the main graph. Each colored letter matches a band in the panel. Click a letter to select it for Frequency Inspect. If two handles overlap, select the band by name first.
+
+- Drag up or down for gain. Shelf handles sit halfway up the shelf at its transition frequency. The readout shows the full shelf gain.
+- Drag sideways for frequency, or hold Shift while dragging to keep the frequency fixed. In Simple, only Mid can move sideways.
+- In Five bands, hold Option and drag up for higher Q or down for lower Q.
+
+Changes apply immediately. **Done** leaves curve editing and restores the previous graph scale and parametric filter visibility.
+
 ![Five Personal EQ bands below the Warm target and predicted response](images/stereo-meters.png)
 
 *The spectrum and stereo levels are simulated. The sliders below the graph adjust the yellow predicted response.*

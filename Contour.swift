@@ -588,6 +588,7 @@ class Model:ObservableObject {
         }
     }
     func resetGraph(){
+        editToneCurves=false
         defaultCurves()
         if soloID != nil {showSum=true}
         zoom=0
@@ -704,14 +705,17 @@ class Model:ObservableObject {
         update()
     }}
     @Published var saved = load("saved",[Profile]()) {didSet {save("saved",saved)}}
+    @Published var editToneCurves=false
+    var toneCurvesActive:Bool {editToneCurves && soloID==nil && !profile.toneSettings.bypass}
     var dragging:UUID?
     var dragAxis:DBAxis?
     var plotAxis:DBAxis {
         if let locked=dragAxis {return locked}
-        if zoom>0 {return DBAxis(zoom:zoom)}
+        if zoom>0 {return DBAxis(zoom:toneCurvesActive ? max(12,zoom):zoom)}
         var low=0.0,high=0.0
         func include(_ v:Double){low=min(low,v);high=max(high,v)}
-        if showFilters {
+        if toneCurvesActive {include(-9);include(9)}
+        else if showFilters {
             for band in profile.bands where band.kind != 1 && (soloID==nil || soloID==band.id) {include(band.gain)}
             for gains in shapes.values {for v in gains {include(v)}}
         }
@@ -994,11 +998,47 @@ struct Tracking: NSViewRepresentable {
     var end:()->Void
     var track:(CGPoint,Bool)->Void
     class Surface:HoverSurface {
+        private var gesture:ToneGesture?
+        private func finishTone(){
+            guard gesture != nil else {return}
+            gesture=nil
+            model?.dragAxis=nil
+            model?.toneEditing(false)
+            model?.objectWillChange.send()
+            needsDisplay=true
+        }
+        override func viewWillMove(toWindow newWindow:NSWindow?){
+            if newWindow==nil {finishTone()}
+            super.viewWillMove(toWindow:newWindow)
+        }
+        override func draw(_ dirtyRect:NSRect){
+            if gesture==nil {super.draw(dirtyRect)}
+        }
         var end:(()->Void)?
-        override func mouseUp(with event:NSEvent){end?()}
+        override func mouseUp(with event:NSEvent){
+            if gesture != nil {finishTone()} else {end?()}
+        }
         var track:((CGPoint,Bool)->Void)?
-        override func mouseDown(with event:NSEvent){track?(convert(event.locationInWindow,from:nil),true)}
-        override func mouseDragged(with event:NSEvent){mouseMoved(with:event);track?(convert(event.locationInWindow,from:nil),false)}
+        override func mouseDown(with event:NSEvent){
+            finishTone()
+            let point=convert(event.locationInWindow,from:nil)
+            guard let m=model,m.toneCurvesActive,let scale else {track?(point,true);return}
+            guard let hit=scale.toneHit(point,m) else {return}
+            window?.makeFirstResponder(nil)
+            m.endInspect()
+            m.selectedTone=hit
+            guard let band=m.toneBand(hit) else {return}
+            m.dragAxis=scale.axis
+            m.toneEditing(true)
+            gesture=ToneGesture(index:hit,band:band,start:point,scale:scale,five:m.profile.toneSettings.usePersonal,flags:event.modifierFlags)
+            needsDisplay=true
+        }
+        override func mouseDragged(with event:NSEvent){
+            mouseMoved(with:event)
+            let point=convert(event.locationInWindow,from:nil)
+            if let gesture {if let model {gesture.apply(point,model)}}
+            else if model?.toneCurvesActive != true {track?(point,false)}
+        }
 
     }
     func makeNSView(context:Context)->Surface{Surface()}
@@ -1016,6 +1056,7 @@ private struct GridKey:Equatable {
 }
 struct Plot:View,Equatable {
     let emphasized:GraphCurve?
+    let focusedTone:Int?
     let preview:Band?
     let m:Model
     let revision:Int
@@ -1026,15 +1067,16 @@ struct Plot:View,Equatable {
     init(m:Model){
         self.m=m
         emphasized=m.emphasis
-        preview=m.previewTone
+        focusedTone=m.toneCurvesActive ? m.hoveredTone ?? m.selectedTone:nil
+        preview=m.toneCurvesActive ? nil:m.previewTone
         revision=m.plotRevision
         selection=m.selected
-        layers=[m.showFilters,m.showSum,m.showMeasured,m.showPrediction,m.showTarget,m.showSpectrum,m.live]
+        layers=[m.toneCurvesActive,m.showFilters,m.showSum,m.showMeasured,m.showPrediction,m.showTarget,m.showSpectrum,m.live]
         zoom=m.zoom
         lock=m.dragAxis
     }
     static func ==(a:Self,b:Self)->Bool {
-        a.m === b.m && a.emphasized==b.emphasized && a.preview==b.preview && a.revision==b.revision && a.selection==b.selection && a.layers==b.layers && a.lock==b.lock && a.zoom==b.zoom
+        a.m === b.m && a.focusedTone==b.focusedTone && a.emphasized==b.emphasized && a.preview==b.preview && a.revision==b.revision && a.selection==b.selection && a.layers==b.layers && a.lock==b.lock && a.zoom==b.zoom
     }
     var body:some View{
         GeometryReader{geo in
@@ -1053,7 +1095,7 @@ struct Plot:View,Equatable {
                 }
                 return path
             }
-            let key=GridKey(size:geo.size,axis:axis,revision:m.baseRevision,selection:m.selected,filters:m.showFilters,measured:m.showMeasured,emphasizeMeasurement:emphasized == .measured,spectrum:m.showSpectrum && m.live)
+            let key=GridKey(size:geo.size,axis:axis,revision:m.baseRevision,selection:m.selected,filters:m.showFilters && !m.toneCurvesActive,measured:m.showMeasured,emphasizeMeasurement:emphasized == .measured,spectrum:m.showSpectrum && m.live)
             let background=SectionView(key:key) {
                 Canvas{ctx,size in
                     func grid(_ a:CGPoint,_ b:CGPoint,_ opacity:Double){
@@ -1086,7 +1128,7 @@ struct Plot:View,Equatable {
                         }
                     }
                     ctx.clip(to:Path(scale.rect))
-                    if m.showFilters {
+                    if key.filters {
                         for i in m.profile.bands.indices {
                             guard let gains=m.shapes[i] else {continue}
                             let selected=m.profile.bands[i].id==m.selected
@@ -1146,6 +1188,10 @@ struct Plot:View,Equatable {
                             if i==0 {target.move(to:a)} else {target.addLine(to:a)}
                         }
                         ctx.stroke(target,with:.color(GraphCurve.target.color),style:StrokeStyle(lineWidth:emphasized == .target ? 3.8:2,dash:[6,4]))
+                    }
+                    if m.toneCurvesActive {
+                        scale.drawTones(unclipped,m,focusedTone)
+                        return
                     }
                     if let band=preview {
                         let filter=band.filter(m.rate)
@@ -1734,10 +1780,19 @@ struct PersonalPanel:View {
         else if m.hoveredTone==i {m.hoveredTone=nil}
     }
     func toneLabel(_ index:Int)->some View {
-        Button(m.toneName(index)){
+        Button {
             NSApp.keyWindow?.makeFirstResponder(nil)
             m.selectedTone=index
+        } label:{
+            HStack(spacing:4){
+                if m.toneCurvesActive {
+                    Circle().fill(toneColors[index]).frame(width:8,height:8)
+                }
+                Text(m.toneName(index))
+            }
         }.buttonStyle(.plain)
+        .accessibilityLabel(m.toneName(index))
+
         .foregroundStyle(m.hoveredTone==index ? Color.cyan:m.selectedTone==index ? mint:.primary)
         .help("Select this band or hover and hold I to inspect its frequency range.")
     }
@@ -1847,7 +1902,10 @@ struct PersonalPanel:View {
                 if m.editingPersonal {layoutPicker}
                 else {Text(tone.usePersonal ? "Five bands":"Simple").foregroundStyle(.secondary)}
                 Spacer()
-                if m.live && !m.bypassed && !tone.bypass && m.soloID==nil {
+                Toggle("Edit curves",isOn:$m.editToneCurves).toggleStyle(.button)
+                    .disabled(tone.bypass && !m.editToneCurves)
+                    .help("Drag a letter on the graph to adjust Personal EQ. Shift locks frequency. Option adjusts Q in Five bands.")
+                if m.live && !m.bypassed && !tone.bypass && m.soloID==nil && !m.editingPersonal {
                     Label("Hold I to inspect",systemImage:"ear").font(.callout)
                         .foregroundStyle(m.inspectingTone != nil ? mint:Color.secondary)
                         .help("Hover a band or click its name. Hold I and move between bands to compare.")
@@ -2008,6 +2066,18 @@ struct Editor:View {
         VStack(spacing:6){
             GraphHeader(m:m)
             PlotTools(m:m)
+            if m.toneCurvesActive {
+                HStack {
+                    if let i=m.hoveredTone ?? m.selectedTone,let b=m.toneBand(i){
+                        Text(m.toneName(i)+String(format:"  %.0f Hz   %+.1f dB   Q %.3g",b.hz,b.gain,b.q))
+                            .foregroundStyle(toneColors[i]).monospacedDigit()
+                    } else {Text("Personal EQ").foregroundStyle(mint)}
+                    Spacer()
+                    Text(m.profile.toneSettings.usePersonal ? "Drag for Hz / dB   ·   ⇧ Gain only   ·   ⌥ Drag vertically for Q":"Drag for gain   ·   Move Mid sideways for Hz")
+                        .foregroundStyle(.secondary)
+                    Button("Done"){m.editToneCurves=false}
+                }.font(.caption).padding(.horizontal,18)
+            }
             HStack(spacing:0){
                 Plot(m:m).equatable()
                     .overlay(alignment:.top) {

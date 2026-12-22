@@ -257,6 +257,52 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
         checkFields()
         m.profile.toneSettings=tone
         checkFields()
+        func surface(_ v:NSView)->Tracking.Surface? {
+            if let plot=v as? Tracking.Surface {return plot}
+            for child in v.subviews {if let found=surface(child) {return found}}
+            return nil
+        }
+        m.editToneCurves=true
+        m.showFilters=true
+        m.zoom=3
+        let original=m.profile.bands
+        func dragTone(_ i:Int,_ dx:Double,_ dy:Double,_ flags:NSEvent.ModifierFlags=[]){
+            RunLoop.main.run(until:Date(timeIntervalSinceNow:0.07))
+            let plot=surface(host)!,scale=plot.scale!
+            let p=scale.tonePoint(m.toneBand(i)!)
+            func send(_ type:NSEvent.EventType,_ point:CGPoint){
+                let location=plot.convert(point,to:nil)
+                window.sendEvent(NSEvent.mouseEvent(with:type,location:location,modifierFlags:flags,timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)!)
+            }
+            send(.leftMouseDown,p)
+            checkQA(m.selectedTone==i && m.dragAxis==scale.axis)
+            let end=CGPoint(x:p.x+dx,y:p.y+dy)
+            send(.leftMouseDragged,end)
+            send(.leftMouseUp,end)
+            checkQA(m.dragAxis==nil && Profile.working==m.profile && m.profile.bands==original)
+        }
+        for i in 0..<5 {
+            let old=m.profile.toneSettings.personalBands
+            dragTone(i,12,i%2==0 ? -18:18)
+            let new=m.profile.toneSettings.personalBands
+            checkQA(new[i].hz>old[i].hz && new[i].gain != 0 && zip(old,new).filter{$0 != $1}.count==1)
+            checkFields()
+        }
+        let mid=m.toneBand(2)!
+        dragTone(2,20,-48,.option)
+        checkQA(m.toneBand(2)?.q==2*mid.q && m.toneBand(2)?.hz==mid.hz && m.toneBand(2)?.gain==mid.gain)
+        checkFields()
+        snapshot("personal-curves",840,830)
+        dragTone(2,40,-200,.shift)
+        checkQA(m.toneBand(2)?.gain==9 && m.toneBand(2)?.hz==mid.hz)
+        m.profile.toneSettings=Tone()
+        dragTone(0,40,-12)
+        checkQA(m.toneBand(0)?.hz==120 && m.profile.toneSettings.bass>0)
+        dragTone(2,30,10)
+        checkQA(m.profile.toneSettings.midHz>1000 && m.profile.toneSettings.mid<0)
+        m.editToneCurves=false
+        checkQA(m.showFilters && m.plotAxis==DBAxis(zoom:3))
+        print("PASS: Personal graph drags, Q, Shift, Simple, saved settings and separate parametric controls.")
         m.editingPersonal=false
         window.orderOut(nil)
         print("PASS: five inline drags, persistence and all 15 displayed fields after edits and reset.")
