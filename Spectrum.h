@@ -77,7 +77,39 @@ struct SpectrumFFT {
         return true;
     }
 };
-int readSpectrum(float *out,int count,double rate,double top){
+// Only the display reader touches fft. Never consume the ring again for phase.
+int readSpectrumFrame(float *out,int count,double rate,double top,
+                      AnalyzerReading *reading,float *xy,int points){
     static SpectrumFFT fft;
-    return fft.read(out,count,rate,top);
+    if(!fft.read(out,count,rate,top))return 0;
+    if(!reading)return 1;
+    constexpr int n=SpectrumFFT::N;
+    // The editor can draw its padded startup trace. Wait for a complete
+    // window before displaying a calibrated amplitude or phase reading.
+    if(spectrum.windows.value().count<n){
+        *reading={0,NAN,NAN};
+        return 1;
+    }
+    double ll=0,rr=0,lr=0,peak=0;
+    int bin=0;
+    for(int i=0;i<n;i++){
+        double l=fft.samples[2*i],r=fft.samples[2*i+1];
+        ll+=l*l;rr+=r*r;lr+=l*r;
+    }
+    // Normalized zero-lag correlation. Below -90 dBFS RMS on either
+    // channel, a phase indication would give noise undue significance.
+    reading->correlation=std::min(ll,rr)>n*1e-9 ?
+        std::clamp(lr/std::sqrt(ll*rr),-1.,1.) : NAN;
+    for(int k=1;k<n/2;k++){
+        double power=fft.power[k]+fft.power[n-k];
+        if(power>peak){peak=power;bin=k;}
+    }
+    reading->hz=bin*rate/n;
+    reading->db=10*log10(std::max(1e-10,peak*4/(n*n)));
+    if(xy && points>0 && points<=n)
+        std::copy_n(fft.samples+2*(n-points),2*points,xy);
+    return 1;
+}
+int readSpectrum(float *out,int count,double rate,double top){
+    return readSpectrumFrame(out,count,rate,top,nullptr,nullptr,0);
 }

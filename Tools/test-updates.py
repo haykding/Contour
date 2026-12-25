@@ -6,8 +6,11 @@ import contextlib, json, os, plistlib, shutil, subprocess, tempfile, threading, 
 root = Path(__file__).resolve().parent.parent
 sdk = root / '.build/Sparkle-2.11.0'
 app = Path('Contour.app')
-output = Path('.build/updates/1.5.0')
-archive = output / 'Contour-1.5.0-arm64.zip'
+metadata = plistlib.loads((root / app / 'Contents/Info.plist').read_bytes())
+version = metadata['CFBundleShortVersionString']
+build = metadata['CFBundleVersion']
+output = Path('.build/updates') / version
+archive = output / f'Contour-{version}-arm64.zip'
 feed = output / 'fixture/appcast.xml'
 mode = 'valid'
 requests = []
@@ -77,7 +80,7 @@ with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as cleanup, Th
     run('zsh', 'Tools/update.zsh', 'prepare')
     run('zsh', 'Tools/update.zsh', 'stage', 'notes.html')
     preview = (output / 'unverified/appcast.xml').read_text()
-    if 'https://github.com/haykding/Contour/releases/download/v1.5.0/' + archive.name not in preview:
+    if f'https://github.com/haykding/Contour/releases/download/v{version}/' + archive.name not in preview:
         raise RuntimeError('Incorrect HTTPS preview')
     if (output / 'verified').exists():
         raise RuntimeError('Staging created verified output')
@@ -112,7 +115,7 @@ with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as cleanup, Th
                 offline = f'http://127.0.0.1:{unused.server_port}/appcast.xml'
             configure(host, SUFeedURL=offline)
         requests.clear()
-        run(binary, {'valid':'7', 'badfeed':'1000', 'altered':'4005', 'install':'install'}.get(mode, '2001'))
+        run(binary, {'valid':build, 'badfeed':'1000', 'altered':'4005', 'install':'install'}.get(mode, '2001'))
         if mode in ('interrupted', 'altered', 'install') and '/' + archive.name not in requests:
             raise RuntimeError(f'{mode} did not reach the ZIP download')
         if mode == 'offline':

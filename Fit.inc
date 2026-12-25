@@ -1,13 +1,29 @@
 // Offline fit on the measurement's logarithmically spaced samples.
 // Keep this out of the audio callback. Reuse the exact playback biquads.
 #include <vector>
-static int fitResponse(const double *hz,const double *db,int count,double rate,EQBand *out,int capacity,double low,double high,bool smart){
+static int fitResponse(const double *hz,const double *db,int count,double rate,EQBand *out,int capacity,double low,double high,bool smart,const double *tolerance=nullptr,const int *noBoost=nullptr){
     while(count>0 && hz[count-1]>rate*.499) --count;
     if(count<3 || capacity<2) return 0;
     const double lo=std::max(low,hz[0]),hi=std::min(high,hz[count-1]);
     if(lo>=hi)return 0;
     std::vector<double> residual(db,db+count);
     bool cuts=std::all_of(db,db+count,[](double x){return x>=0;});
+    // residual = achieved correction minus requested correction. Keep the
+    // legacy score unchanged when no regional choices were made.
+    auto error=[&](int i,double e){
+        if(!tolerance)return e;
+        return std::copysign(std::max(0.,fabs(e)-tolerance[i]),e);
+    };
+    auto cost=[&](int i,double e){
+        double outside=error(i,e);
+        double boost=noBoost && noBoost[i] ? std::max(0.,e-db[i]):0.;
+        return outside*outside+16*boost*boost;
+    };
+    if(tolerance){
+        bool inside=true;
+        for(int i=0;i<count;++i)if(fabs(db[i])>tolerance[i]){inside=false;break;}
+        if(inside)return 0;
+    }
     auto apply=[&](EQBand b,double sign){
         auto f=design(b.kind,b.hz,b.gain,b.q,rate,0);
         for(int i=0;i<count;++i) residual[i]+=sign*response(f,hz[i],rate);
@@ -17,7 +33,7 @@ static int fitResponse(const double *hz,const double *db,int count,double rate,E
         double sum=0;
         for(int i=0;i<count;++i){
             double e=residual[i]+response(f,hz[i],rate);
-            sum+=e*e;
+            sum+=cost(i,e);
         }
         return sum+.025*b.gain*b.gain;
     };
@@ -48,17 +64,21 @@ static int fitResponse(const double *hz,const double *db,int count,double rate,E
         out[n++]=b;
         apply(b,1);
     };
-    if(low<=hz[0])append(refine({std::min(75.,hi),-db[0],.707,2},.36));
+    if(low<=hz[0])append(refine({std::clamp(75.,lo,hi),-db[0],.707,2},.36));
     if(high>=hz[count-1])append(refine({std::max(lo,hz[count-1]*.75),-db[count-1],.707,3},.36));
     while(n<capacity){
         // Keep out-of-range zero targets in the loss to suppress filter tails.
         int k=-1;
+        auto priority=[&](int i){
+            double e=error(i,residual[i]);
+            return cuts ? e:fabs(e);
+        };
         for(int i=0;i<count;i++){
             if(hz[i]<lo || hz[i]>hi)continue;
-            if(k<0 || (cuts ? residual[i]>residual[k] : fabs(residual[i])>fabs(residual[k])))k=i;
+            if(k<0 || priority(i)>priority(k))k=i;
         }
         if(k<0)break;
-        if((cuts ? residual[k]:fabs(residual[k]))<.35) break;
+        if(priority(k)<.35) break;
         EQBand best{hz[k],0,1,0};
         for(double q:{.7,2.,5.,8.}){
             auto b=refine({hz[k],std::clamp(-residual[k],-13.,13.),q,0},.3);
@@ -72,7 +92,7 @@ static int fitResponse(const double *hz,const double *db,int count,double rate,E
             int points=0;
             for(int i=0;i<count;i++)if(hz[i]>=lo && hz[i]<=hi){
                 double e=residual[i],next=e+response(filter,hz[i],rate);
-                before+=e*e; after+=next*next; ++points;
+                before+=cost(i,e); after+=cost(i,next); ++points;
             }
             if(!points || sqrt(before/points)-sqrt(after/points)<.02)break;
         }
@@ -100,6 +120,10 @@ int fitFlat(const double *hz,const double *db,int count,double rate,EQBand *out,
 }
 int fitSmart(const double *hz,const double *db,int count,double rate,EQBand *out,int capacity,double low,double high){
     return fitResponse(hz,db,count,rate,out,capacity,low,high,true);
+}
+
+int fitRegional(const double *hz,const double *db,int count,double rate,EQBand *out,int capacity,double low,double high,int smart,const double *tolerance,const int *noBoost){
+    return fitResponse(hz,db,count,rate,out,capacity,low,high,smart!=0,tolerance,noBoost);
 }
 
 // Enforce a peak limit on the actual cascade. Search the whole digital band,

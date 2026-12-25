@@ -22,6 +22,7 @@ class LookaheadLimiter {
 public:
     // Allow for peaks between the 8x grid points and gain interpolation.
     static constexpr double guardDB=0.3;
+    static int lookahead(double rate){return std::clamp(int(std::round(rate*.002)),1,capacity-2);}
     int latency() const {return delay+(oversample ? TruePeakDetector::delay : 0);}
     bool detectsTruePeak() const {return oversample;}
     simd_double2 inputPeaks() const {return detector.lastPeaks();}
@@ -31,7 +32,7 @@ public:
         oversample=truePeak;
         maximumOutput=0;
         if(oversample){detector.prepare();monitor.prepare();}
-        delay=std::clamp(int(std::round(rate*.002)),1,capacity-2);
+        delay=lookahead(rate);
         ceiling=std::pow(10.,(std::clamp(ceilingDB,-3.,0.)-(oversample ? guardDB : 0))/20);
         release=-std::expm1(-1/(rate*.100));
         first=end=index=0;

@@ -17,6 +17,7 @@ struct CalibrationCatalog:Decodable {
         }
         return db
     }()
+    static let rigs=Set(shared.entries.values.filter{$0.specific}.map{$0.rig}).sorted()
     static let groups=Dictionary(grouping:Headphones.entries.filter{$0.offset != nil},by: \.model)
     func target(_ id:String?)->[Double]? {
         guard let meta=entries[id ?? Self.starter] else {return nil}
@@ -35,7 +36,24 @@ struct Anchor:Codable,Equatable {
     }
 }
 
+struct RegionLimits:Codable,Equatable {
+    static let edges=[20.0,60,250,2000,6000,20001]
+    static let names=["20–60","60–250","250–2k","2–6k","6–20k"]
+    var tolerance=0.0
+    var noBoost=false
+    static func index(_ hz:Double)->Int {
+        min(names.count-1,max(0,(edges.firstIndex{$0>hz} ?? edges.count)-1))
+    }
+}
+
 struct Calibration:Codable,Equatable {
+    var imported:ImportedMeasurement?
+    var preserveBass:Bool?
+    var regions:[RegionLimits]?
+    var rules:[RegionLimits] {
+        get {regions?.count==RegionLimits.names.count ? regions! : Array(repeating:RegionLimits(),count:RegionLimits.names.count)}
+        set {regions=newValue.allSatisfy{$0==RegionLimits()} ? nil:newValue}
+    }
     var adaptive=true
     var protect=true
     var reliability=true
@@ -96,30 +114,34 @@ enum CalibrationGrid {
     static let mid=hz.indices.filter{(300...1000).contains(hz[$0])}
     static func mean(_ values:[Double])->Double {mid.reduce(0){$0+values[$1]}/Double(mid.count)}
     static let octaves=hz.map{log2($0)}
-    static func smooth(_ values:[Double],_ width:(Int)->Double)->[Double] {
+    static func smooth(_ values:[Double],coverage:ClosedRange<Double>?=nil,_ width:(Int)->Double)->[Double] {
         let x=octaves
         return values.indices.map { i in
             let w=width(i)
             var l=i,sum=0.0,total=0.0
             while l>0 && x[i]-x[l-1]<1.5*w {l-=1}
             while l<x.count && x[l]-x[i]<1.5*w {
+                if let coverage,!coverage.contains(hz[l]) {l+=1;continue}
                 let d=(x[i]-x[l])/w
                 let weight=exp(-2.77258872224*d*d)
                 sum+=values[l]*weight;total+=weight;l+=1
             }
-            return sum/total
+            return total>0 ? sum/total:0
         }
     }
 }
 
 struct FitPlan {
     let desired:[Double], scale:[Double], protected:[Bool], baseline:[Double]
+    let tolerance:[Double], noBoost:[Int32]
     static func make(_ config:Correction,_ sources:[SourceCurve])->FitPlan {
         let primary=sources[0], hz=CalibrationGrid.hz, prefs=config.calibration!
-        let selected=SourceCurve.validated(sources,prefs.consensus)
+        let file=prefs.imported
+        let coverage=file?.coverage
+        let selected=SourceCurve.validated(sources,file==nil ? prefs.consensus:[])
         let aligned=selected.map{$0.aligned}
         let offset=CalibrationGrid.mean(primary.raw)
-        var base=primary.raw, spread=hz.map{_ in 0.0}
+        var base=file?.raw ?? primary.raw, spread=hz.map{_ in 0.0}
         if selected.count>1 {
             for i in hz.indices {
                 let values=aligned.map{$0[i]}.sorted()
@@ -129,7 +151,7 @@ struct FitPlan {
         // Cross-rig agreement can temper strength but never sets the baseline.
         var seen:Set<String>=[primary.info.fingerprint]
         let peers=sources.dropFirst().filter {
-            $0.info.form==primary.info.form && $0.info.family==primary.info.family &&
+            file==nil && $0.info.form==primary.info.form && $0.info.family==primary.info.family &&
             $0.entry.source != primary.entry.source && seen.insert($0.info.fingerprint).inserted
         }
         let a=aligned[0]
@@ -140,17 +162,24 @@ struct FitPlan {
         spread=CalibrationGrid.smooth(spread){_ in 1/6}
         let widths=[Anchor(hz:2000,db:1/12),Anchor(hz:5000,db:1/6),Anchor(hz:8000,db:1/3),
                     Anchor(hz:12000,db:0.5),Anchor(hz:20000,db:1)]
-        let measured=prefs.adaptive ? CalibrationGrid.smooth(base) { i in
+        let measured=prefs.adaptive ? CalibrationGrid.smooth(base,coverage:coverage) { i in
             min(1,Anchor.curve(widths,hz[i])*(1+min(1,spread[i]/6)))
-        } : config.options.measurement(Array(zip(hz,base)))
-        let broad=CalibrationGrid.smooth(base){_ in 0.5}
+        } : config.options.measurement(Array(zip(hz,base)),coverage:coverage)
+        let broad=CalibrationGrid.smooth(base,coverage:coverage){_ in 0.5}
         let prior=[Anchor(hz:20,db:0.75),Anchor(hz:100,db:1),Anchor(hz:2000,db:1),
                    Anchor(hz:5000,db:0.7),Anchor(hz:8000,db:0.4),Anchor(hz:16000,db:0.1),Anchor(hz:20000,db:0)]
         let target=config.values(primary.id)
+        let rules=prefs.rules
+        var tolerance=[Double](), noBoost=[Int32]()
         var gain=[Double](), scales=[Double](), flags=[Bool]()
         for i in hz.indices {
             let weight=prefs.reliability ? Anchor.curve(prior,hz[i])/(1+pow(spread[i]/4,2)):1
-            let scale=config.options.amount(hz[i])*weight*config.strength/100
+            let region=rules[RegionLimits.index(hz[i])]
+            let preserve=prefs.preserveBass==true && hz[i]<250
+            let covered=coverage?.contains(hz[i]) ?? true
+            let scale=preserve || !covered ? 0:config.options.amount(hz[i])*weight*config.strength/100
+            tolerance.append(min(12,max(0,region.tolerance))*scale)
+            noBoost.append(region.noBoost ? 1:0)
             var delta=target[i]-measured[i]
             let depth=broad[i]-base[i]
             // Only suppress extra boost into local depressions, preserving a broad bass shelf.
@@ -158,10 +187,12 @@ struct FitPlan {
             let protect=prefs.protect && depth>2 && delta>cap && scale>0
             if protect {delta-=min(1,(depth-2)/2)*(delta-cap)}
             flags.append(protect)
+            if region.noBoost {delta=min(0,delta)}
+            if file != nil {delta=min(24,max(-24,delta))}
             gain.append(-max(-(config.cutLimit ?? .infinity),min(config.limit,delta*scale)))
             scales.append(scale)
         }
-        return FitPlan(desired:gain,scale:scales,protected:flags,baseline:base)
+        return FitPlan(desired:gain,scale:scales,protected:flags,baseline:base,tolerance:tolerance,noBoost:noBoost)
     }
 }
 
@@ -198,15 +229,18 @@ struct CalibrationPreview {
     init(config:Correction,sources:[SourceCurve],id:String?,rate:Double,tone:Tone) {
         let input=FitPlan.make(config,sources)
         let fit=Profile.fitted(rate,config,headphoneID:id,plan:input)
-        let base=fit.bands.map{$0.filter(rate)},extra=tone.filters.map{$0.filter(rate)}
-        let hz=CalibrationGrid.hz,raw=sources[0].raw,target=config.values(id)
+        let base=fit.bands.map{$0.filter(rate)},extra=tone.filters(at:rate).map{$0.filter(rate)}
+        let hz=CalibrationGrid.hz,raw=config.calibration?.imported?.raw ?? sources[0].raw,target=config.values(id)
         let range=config.options.low...config.options.high
+        let coverage=config.calibration?.imported?.coverage ?? range
         let curve=hz.indices.prefix{hz[$0]<=rate*0.499}.map { i in
             base.reduce(raw[i]){$0+response($1,hz[i],rate)}
         }
         let playback=curve.indices.map { i in extra.reduce(curve[i]){$0+response($1,hz[i],rate)} }
         func errors(_ values:[Double])->[Deviation] {
-            Deviation.report(raw:raw,target:target,prediction:values.map{($0,$0)},range:range)
+            let low=max(range.lowerBound,coverage.lowerBound), high=min(range.upperBound,coverage.upperBound)
+            guard low<=high else {return []}
+            return Deviation.report(raw:raw,target:target,prediction:values.map{($0,$0)},range:low...high)
         }
         profile=fit;plan=input;predicted=curve;stats=errors(curve)
         withTone=errors(playback).first?.after ?? 0

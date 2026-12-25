@@ -3,9 +3,10 @@
 <key>CFBundleIconFile</key><string>Contour.icns</string>
 <key>CFBundleName</key><string>Contour</string>
 <key>CFBundleExecutable</key><string>Contour</string>
-<key>CFBundleIdentifier</key><string>local.haykding.Contour</string>
-<key>CFBundleVersion</key><string>7</string>
-<key>CFBundleShortVersionString</key><string>1.5.0</string>
+<key>CFBundleIdentifier</key><string>local.haykding.Contour.Preview110</string>
+<key>CFBundleVersion</key><string>1100</string>
+<key>ContourChannel</key><string>Preview</string>
+<key>CFBundleShortVersionString</key><string>1.10.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSAudioCaptureUsageDescription</key><string>Contour needs system audio access to equalize playback on your headphones. Audio is processed locally and never saved.</string>
 <key>LSMinimumSystemVersion</key><string>14.4</string>

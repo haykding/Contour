@@ -25,7 +25,7 @@ struct SpectrumView:NSViewRepresentable {
         func active(_ enabled:Bool){
             guard enabled != reading else {return}
             reading=enabled
-            enableSpectrum(enabled ? 1:0)
+            SpectrumReader.shared.setTrace(self,enabled)
             if !enabled {
                 shape.path=nil
                 levels=Array(repeating:-100,count:bins.count)
@@ -55,9 +55,7 @@ struct SpectrumView:NSViewRepresentable {
         @objc func refresh(){
             active(window?.occlusionState.contains(.visible)==true && !isHiddenOrHasHiddenAncestor)
             guard reading, bounds.width>0, bounds.height>0 else {return}
-            let n=bins.count
-            guard readSpectrum(&bins,Int32(n),rate,top) != 0 else {return}
-            drawBins()
+            SpectrumReader.shared.refresh(from:self)
         }
         func drawBins(){
             let path=CGMutablePath()
@@ -88,6 +86,7 @@ struct SpectrumView:NSViewRepresentable {
 }
 
 class HoverSurface:NSView {
+    var opaqueHelp=false
     override var isFlipped:Bool {true}
     var scale:PlotScale? {didSet {if oldValue != scale {needsDisplay=true}}}
     weak var model:Model?
@@ -120,7 +119,7 @@ class HoverSurface:NSView {
             lines.append(abs(l-r)<0.005 ? String(format:"EQ  %+.2f dB",l):String(format:"L %+.1f  R %+.1f dB",l,r))
         }
         let samples=m.samples
-        if let first=samples.first,let last=samples.last,hz>=first.0,hz<=last.0,r.height>=130 {
+        if m.measuredRange.contains(hz),let first=samples.first,let last=samples.last,hz>=first.0,hz<=last.0,r.height>=130 {
             var a=0,b=samples.count-1
             while b-a>1 {
                 let mid=(a+b)/2
@@ -146,7 +145,7 @@ class HoverSurface:NSView {
         let w=size.width+18,h=size.height+12
         let left=p.x+w+12<r.maxX ? p.x+12:p.x-w-12
         let box=CGRect(x:max(r.minX,left),y:max(r.minY,min(p.y-h-9,r.maxY-h)),width:w,height:h)
-        NSColor(white:0.045,alpha:0.94).setFill()
+        NSColor(white:0.045,alpha:opaqueHelp ? 1:0.94).setFill()
         NSBezierPath(roundedRect:box,xRadius:6,yRadius:6).fill()
         text.draw(in:box.insetBy(dx:9,dy:6),withAttributes:attrs)
     }
@@ -220,38 +219,45 @@ struct PreampEditor:View {
     func row(_ title:String,_ value:Double)->some View {
         HStack{Text(title);Spacer();Text(String(format:"%+.2f dB",value)).monospacedDigit()}
     }
-    var body:some View {
+    var studio:StudioPalette? = nil
+    @ViewBuilder var body:some View {
+        if let studio {content.studioPopup(studio)} else {content.environment(\.colorScheme,.dark).tint(mint)}
+    }
+    private var content:some View {
         VStack(alignment:.leading,spacing:12){
-            Text("Preamp").font(.title2.bold())
-            Picker("Mode",selection:Binding(get:{m.profile.auto},set:m.setAutomaticPreamp)){
+            Text("Preamp").font(.headline)
+            Group {
+                if let studio { StudioChoice(p:studio,name:"Mode",labels:["Automatic","Manual"],first:Binding(get:{m.profile.auto},set:m.setAutomaticPreamp)) }
+                else { Picker("Mode",selection:Binding(get:{m.profile.auto},set:m.setAutomaticPreamp)){
                 Text("Automatic").tag(true)
                 Text("Manual").tag(false)
-            }.pickerStyle(.segmented).labelsHidden().disabled(m.soloID != nil)
+            }.pickerStyle(.segmented).labelsHidden() }
+            }.disabled(m.soloID != nil)
             if !m.profile.auto && m.soloID==nil {
                 HStack{
                     Text("Manual gain")
                     Spacer()
-                    NumberBox(value:$m.profile.trim,limits:-48...12,step:0.1).frame(width:100)
+                    NumberBox(value:$m.profile.trim,limits:-48...12,step:0.1,label:"Preamp in dB",owner:m).frame(width:100)
                     Text("dB")
                 }
             }
             row("Applied preamp",m.preamp)
             row("A/B adjustment",m.comparisonDB)
             Divider()
-            row("Effective gain",m.playbackTrim).font(.headline).foregroundStyle(mint)
+            row("Effective gain",m.playbackTrim).font(.headline).foregroundStyle(studio?.signal ?? mint)
             if m.bypassed {
-                Text("Bypass is active. These values describe the filtered signal.").foregroundStyle(.secondary)
+                Text("Bypass is active. These values describe the filtered signal.").foregroundStyle(studio?.soft ?? .secondary)
             } else if m.comparisonDB < -0.005 {
-                Text("Match A/B lowers this slot. Raising preamp may leave effective gain unchanged.").foregroundStyle(.orange)
+                Text("Match A/B lowers this slot. Raising preamp may leave effective gain unchanged.").foregroundStyle(studio?.accent ?? .orange)
             }
             row("Recommended preamp",m.recommendedTrim)
             row("Extra headroom",m.headroom)
             row("Auto reserve",m.reservedDB)
             Label(m.limiterEnabled ? (m.truePeak ? "True Peak 8×":"Sample peak limiter"):"Limiter off",
                   systemImage:m.limiterEnabled ? "checkmark.shield":"shield.slash")
-                .foregroundStyle(m.limiterEnabled ? mint:Color.secondary)
-        }.font(.callout).padding(18).frame(width:304).fixedSize(horizontal:false,vertical:true)
-        .environment(\.colorScheme,.dark).tint(mint)
+                .foregroundStyle(m.limiterEnabled ? (studio?.signal ?? mint):(studio?.soft ?? Color.secondary))
+        }.font(.callout).padding(18).frame(width:340).fixedSize(horizontal:false,vertical:true)
+
     }
 }
 
@@ -286,20 +292,35 @@ struct LegendControl:NSViewRepresentable {
     func updateNSView(_ button:Button,context:Context){
         button.select=select
         button.setAccessibilityLabel(curve.rawValue)
+        button.setAccessibilityHelp("Press to toggle. Option-click to isolate or restore.")
         button.setAccessibilityValue(enabled ? "Visible":"Hidden")
     }
 }
 
+extension GraphCurve {
+    func dash(_ differentiate: Bool, _ side: Int = 0) -> [CGFloat] {
+        if self == .target { return [6,4] }
+        guard differentiate else { return [] }
+        switch self {
+        case .measured: return [2,3]
+        case .predicted: return side == 0 ? [] : [12,4]
+        case .combined: return side == 0 ? [10,3,2,3] : [4,3,4,6]
+        case .target: return [6,4]
+        }
+    }
+}
+
 struct PlotTools:View {
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
     @ObservedObject var m:Model
     func legend(_ curve:GraphCurve)->some View {
         let enabled=m[keyPath:curve.flag]
         let focused=m.emphasis==curve
         return HStack(spacing:5){
                 Path{p in p.move(to:CGPoint(x:0,y:4));p.addLine(to:CGPoint(x:19,y:4))}
-                    .stroke(style:StrokeStyle(lineWidth:focused ? 3:2,lineCap:.round,dash:curve == .target ? [4,4]:[]))
+                    .stroke(style:StrokeStyle(lineWidth:focused ? 3:2,lineCap:.round,dash:curve.dash(differentiate)))
                     .frame(width:19,height:8)
-                Text(curve == .combined && m.soloID != nil && m.splitOutput ? "EQ":curve.rawValue)
+                Text(curve == .combined && m.soloID != nil && m.splitOutput ? "EQ":curve.rawValue).underline(enabled && differentiate)
                 if m.splitOutput && (curve == .combined || curve == .predicted) && enabled {
                     Text("L").font(.caption2)
                     Text("R").font(.caption2).foregroundStyle(curve == .combined ? Color.cyan:.pink)
@@ -428,6 +449,11 @@ struct StereoMeterView:NSViewRepresentable {
             needsDisplay=true
         }
         override func mouseDown(with event:NSEvent){_ = accessibilityPerformPress()}
+        override func keyDown(with event:NSEvent) {
+            if event.charactersIgnoringModifiers == " " && event.modifierFlags.intersection([.option,.control,.command]).isEmpty {
+                if !event.isARepeat { _ = accessibilityPerformPress() }
+            } else { super.keyDown(with:event) }
+        }
         override func accessibilityPerformPress()->Bool {
             resetLevels()
             clear()
@@ -490,6 +516,7 @@ struct StereoMeterView:NSViewRepresentable {
         display.wantsLayer=true
         display.setAccessibilityElement(true)
         display.setAccessibilityRole(.button)
+        display.setAccessibilityValue("No signal")
         display.setAccessibilityLabel("Stereo levels. Press to reset peak history.")
         display.toolTip="Solid: 300 ms RMS · shaded: sample peak · white line: 2 s true-peak hold. Numbers: maximum dBTP. OVER before limiting · CLIP at output. TP!: above 0 dBTP. GR: gain reduction, 0–12 dB. Click to reset both taps."
         return display
@@ -607,9 +634,9 @@ struct ToneEditor:View {
         VStack(alignment:.leading,spacing:14){
             Text("Edit "+m.toneName(dialog.id)).font(.title3.bold())
             Grid(alignment:.trailing,verticalSpacing:10){
-                GridRow {Text("Frequency · Hz");NumberBox(value:$dialog.band.hz,limits:dialog.five ? 20...20000:200...4000,step:1).disabled(!dialog.five && dialog.id != 2)}
+                GridRow {Text("Frequency · Hz");NumberBox(value:$dialog.band.hz,limits:dialog.five ? 20...20000:200...4000,step:1,label:"Frequency in Hz",defaultValue:dialog.five ? Tone().personalBands[dialog.id].hz:1000).disabled(!dialog.five && dialog.id != 2)}
                 GridRow {Text("Gain · dB");NumberBox(value:$dialog.band.gain,limits:-9...9,step:0.1)}
-                GridRow {Text("Q");NumberBox(value:$dialog.band.q,limits:0.1...10,step:0.01).disabled(!dialog.five)}
+                GridRow {Text("Q");NumberBox(value:$dialog.band.q,limits:0.1...10,step:0.01,label:"Q factor",defaultValue:Tone().personalBands[dialog.id].q).disabled(!dialog.five)}
             }
             HStack{
                 Spacer()
@@ -650,10 +677,12 @@ extension Tracking.Surface {
         case 1:m.toneDialog=ToneDialog(id:i,band:b,five:five)
         case 2:b.gain=0;m.replaceTone(i,b)
         case 3:
+            m.edit("Reset band") {
             if five {b=Tone().personalBands[i]}
             else {b.gain=0;if i==2 {b.hz=1000}}
             m.replaceTone(i,b)
             if m.profile.toneSettings.muted(i) {m.profile.toneSettings.toggleMute(i)}
+            }
         case 4:m.profile.toneSettings.toggleMute(i)
         default:break
         }
@@ -711,11 +740,11 @@ extension Tracking.Surface {
         let detail=String(format:"%.0f Hz    %+.1f dB    Q %.3g",b.hz,b.gain,b.q)
         let drag=five || i==2 ? "Drag   Hz & gain     ⇧   Gain only":"Drag vertically for gain"
         let lines=[m.toneName(i)+(m.profile.toneSettings.muted(i) ? "  ·  Disabled":""),detail,drag]
-            + (five ? ["⌥ Drag   Adjust Q"]:[]) + [m.live && !m.bypassed ? "Hold I   Inspect":"Hold I   Inspect with Live EQ","Right-click   Band options"]
+            + (five ? ["⌥ Drag   Adjust Q"]:[]) + [m.live && !m.bypassed ? "Hold I   Inspect":"Hold I   Inspect with Live EQ","Right-click   Band options","⇧⌥ Scroll fields   Fine steps"]
         let width=215.0,height=Double(lines.count)*16+14
         let box=CGRect(x:p.x+width+18<bounds.maxX ? p.x+18:p.x-width-18,
                        y:max(0,min(bounds.height-height,p.y-height/2)),width:width,height:height)
-        NSColor(white:0.08,alpha:0.96).setFill()
+        NSColor(white:0.08,alpha:opaqueHelp ? 1:0.96).setFill()
         NSBezierPath(roundedRect:box,xRadius:9,yRadius:9).fill()
         for (j,line) in lines.enumerated(){
             let color=j==0 ? NSColor(toneColors[i]):j==1 ? NSColor.white:NSColor.lightGray

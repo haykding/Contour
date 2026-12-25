@@ -75,11 +75,12 @@ final class LibrarySearch:ObservableObject,Identifiable {
 
 // Fixed-height native rows let AppKit virtualize large catalogs without
 // querying SwiftUI for row heights while it is already laying out a table.
-private struct CatalogTable<Row:View>:NSViewRepresentable {
+struct CatalogTable<Row:View>:NSViewRepresentable {
     let ids:[String]
     @Binding var selection:String?
     let height:CGFloat
     let label:String
+    var studio:StudioPalette?=nil
     @ViewBuilder let row:(String)->Row
 
     @MainActor final class Coordinator:NSObject,NSTableViewDataSource,NSTableViewDelegate {
@@ -108,6 +109,7 @@ private struct CatalogTable<Row:View>:NSViewRepresentable {
     }
     func makeCoordinator()->Coordinator {Coordinator(self)}
     func makeNSView(context:Context)->NSScrollView {
+        context.coordinator.updating=true
         let scroll=NSScrollView()
         scroll.hasVerticalScroller=true
         scroll.autohidesScrollers=true
@@ -130,6 +132,11 @@ private struct CatalogTable<Row:View>:NSViewRepresentable {
     }
     func updateNSView(_ scroll:NSScrollView,context:Context){
         guard let table=scroll.documentView as? NSTableView else {return}
+        if let studio {
+            table.backgroundColor=NSColor(studio.panel)
+            table.selectionHighlightStyle = .none
+        }
+        table.isEnabled=context.environment.isEnabled
         let coordinator=context.coordinator
         let changed=ids != coordinator.parent.ids || table.numberOfRows != ids.count
         coordinator.updating=true
@@ -139,7 +146,12 @@ private struct CatalogTable<Row:View>:NSViewRepresentable {
         if let selection,let index=ids.firstIndex(of:selection) {
             if changed || table.selectedRow != index {
                 table.selectRowIndexes(IndexSet(integer:index),byExtendingSelection:false)
-                table.scrollRowToVisible(index)
+                if studio != nil {
+                    DispatchQueue.main.async { [weak table] in
+                        guard let table, table.selectedRow==index else {return}
+                        table.scrollRowToVisible(index)
+                    }
+                } else {table.scrollRowToVisible(index)}
             }
         }
     }
@@ -147,12 +159,19 @@ private struct CatalogTable<Row:View>:NSViewRepresentable {
 
 struct LibraryBrowser:View {
     @ObservedObject var search:LibrarySearch
-    let close:()->Void
-    let apply:(Profile)->Void
-    var body:some View {
+    @ObservedObject var m:Model
+    var close:(()->Void)?=nil
+    private var theme:StudioPalette? {m.studio ? StudioPalette(dark:m.studioDark):nil}
+    var actionTitle="Apply preset"
+    var apply:((Profile)->Void)?=nil
+    @ViewBuilder var body:some View {
+        if let theme {content.studioPopup(theme)}
+        else {content.background(Color(white:0.085)).preferredColorScheme(.dark).tint(mint)}
+    }
+    private var content:some View {
         VStack(alignment:.leading,spacing:14){
             HStack {
-                Image(systemName:"headphones").foregroundStyle(mint).font(.title)
+                Image(systemName:"headphones").foregroundStyle(theme?.signal ?? mint).font(.title)
                 Text("Headphone presets").font(.title2.bold())
                 Spacer()
                 Text("\(search.matches.count) presets").foregroundStyle(.secondary)
@@ -163,6 +182,7 @@ struct LibraryBrowser:View {
                 Toggle("Auto Flat available",isOn:$search.measuredOnly).toggleStyle(.checkbox)
                 Button("Clear"){search.query="";search.brand="";search.measuredOnly=false}
             }
+            .disabled(m.audition != nil)
             HStack(spacing:0) {
                 CatalogTable(ids:[""]+Headphones.brands,
                              selection:Binding(get:{search.brand},set:{search.brand=$0 ?? ""}),
@@ -181,7 +201,7 @@ struct LibraryBrowser:View {
                             }
                             Spacer()
                             if entry.offset != nil {
-                                Image(systemName:"waveform.path.ecg").foregroundStyle(mint).help("Measurement included")
+                                Image(systemName:"waveform.path.ecg").foregroundStyle(theme?.signal ?? mint).help("Measurement included")
                             }
                             Text(String(format:"%.1f dB",entry.preamp)).monospacedDigit().foregroundStyle(.secondary).frame(width:66,alignment:.trailing)
                         }.padding(.horizontal,10)
@@ -189,7 +209,7 @@ struct LibraryBrowser:View {
                 }.overlay {
                     if search.matches.isEmpty {Text("No matching presets").foregroundStyle(.secondary)}
                 }
-            }.frame(height:320).clipShape(RoundedRectangle(cornerRadius:9))
+            }.disabled(m.audition != nil).frame(height:320).clipShape(RoundedRectangle(cornerRadius:9))
             if let entry=Headphones.item(search.selection) {
                 Text(entry.model+" · "+entry.source+" · "+entry.fixture).font(.headline).lineLimit(2)
                 Text(entry.offset==nil ? "EQ only. This source has no bundled raw measurement for Auto Flat or prediction." : "Includes the original measurement for Auto Flat and prediction.")
@@ -198,11 +218,15 @@ struct LibraryBrowser:View {
             HStack {
                 Link("AutoEq catalog",destination:URL(string:"https://github.com/jaakkopasanen/AutoEq/tree/master/results")!)
                 Spacer()
+                if let close, let apply {
                 Button("Cancel",action:close).keyboardShortcut(.cancelAction)
-                Button("Apply preset"){
+                Button(actionTitle){
                     if let item=Headphones.item(search.selection){apply(item.profile)}
                 }.keyboardShortcut(.defaultAction).disabled(search.selection==nil)
+                } else {
+                LibraryActions(m:m,search:search)
+                }
             }
-        }.padding(22).frame(width:760).background(Color(white:0.085)).preferredColorScheme(.dark).tint(mint)
+        }.padding(22).frame(width:760)
     }
 }

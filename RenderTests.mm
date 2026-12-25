@@ -170,7 +170,142 @@ static void checkLevels(){
     blocks=0;clips=0;maximumTP=0;minimumGain=1;meter();
     puts("PASS: stereo peak, RMS, true peak, pre/post overload, reset, gain reduction and bit-identical output.");
 }
+static void checkCrossfeed(){
+    assert(!makeCrossfeed(.31,700,.25,48000).feed);
+    for(int rate:{32000,44100,48000,96000,192000,768000}){
+        for(double delay:{0.,.25,.5}){
+            CrossfeedState a{},b{},mono{};
+            a.mix=b.mix=mono.mix=makeCrossfeed(.3,700,delay,rate);
+            double sum=0;
+            for(int i=0;i<rate/30;i++){
+                double x=i==0 ? 1:0,l=x,r=0,u=0,v=x;
+                a.process(l,r);
+                b.process(u,v);
+                assert(l==v && r==u && fabs(l+r-x)<1e-12);
+                if(i<lround(delay*.001*rate))assert(r==0);
+                if(i==lround(delay*.001*rate))assert(r>0);
+                sum+=r;
+                double s=i<1000 ? sin(.03*i):0,t=s;
+                mono.process(s,t);
+                assert(s==t && (i<1000 ? s==sin(.03*i):s==0));
+            }
+            assert(fabs(sum-.3)<1e-10);
+            for(int hz:{100,700,5000}){
+                CrossfeedState test{};
+                test.mix=a.mix;
+                double direct=0,cross=0;
+                for(int i=0;i<rate/5;i++){
+                    double l=sin(2*M_PI*hz*i/rate),r=0;
+                    test.process(l,r);
+                    if(i>=rate/10){direct+=l*l;cross+=r*r;}
+                }
+                auto result=mixResponse(test.mix,hz,rate);
+                assert(fabs(result.powerDB-10*log10((direct+cross)*20/rate))<1e-8);
+                assert(fabs(result.peakDB-20*log10((sqrt(direct)+sqrt(cross))*sqrt(20./rate)))<1e-8);
+            }
+        }
+    }
+    printf("PASS: crossfeed symmetry, delay, mono, silence, stereo power and headroom.\n");
+}
+// Verify each vector lane against the ordinary scalar cascade, including
+// channel-specific sections, empty banks and recursive tails.
+static void checkBlindBanks(){
+    double maxErr=0;
+
+    for(int rate:{44100,48000,96000,192000})for(int n:{0,1,20,32,51})for(bool split:{false,true}){
+        Bank ref{}; BlindBank candidate{};
+        ref.gain=candidate.gain=.37;
+        ref.n=candidate.n=n;
+        for(int i=0;i<n;i++){
+            auto f=design(i%4,50+i*230, (i%5)-2., i%2 ? 3:0.707,rate,split ? i%3:0);
+            ref.f[i]=candidate.f[i]=f;
+        }
+        for(int i=0;i<16384;++i){
+            double l=i<8192 ? .3*sin(.031*i):0,r=i<8192 ? .55*cos(.217*i):0;
+            auto y=candidate.run(l,r);
+            double a=ref.run(l,0),b=ref.run(r,1);
+            assert(std::isfinite(y.x)&&std::isfinite(y.y));
+            maxErr=std::max({maxErr,fabs(a-y.x),fabs(b-y.y)});
+        }
+    }
+    assert(maxErr<1e-10);
+    printf("PASS: stereo ABX banks vs scalar, 655360 frames, max absolute error %.12g.\n",maxErr);
+}
+static void checkListening(){
+    checkBlindBanks();
+    float x[2048]{},y[2048]{};
+    AudioBufferList in{1,{{2,sizeof x,x}}},out{1,{{2,sizeof y,y}}};
+    auto block=[&](unsigned n=1024){
+        in.mBuffers[0].mDataByteSize=out.mBuffers[0].mDataByteSize=n*8;
+        render(0,nullptr,&in,nullptr,&out,nullptr,nullptr);
+    };
+    for(int rate:{44100,48000,96000})for(int mode:{0,1,2})for(bool dry:{false,true}){
+        limiting=mode!=0;
+        limiter.prepare(rate,-1,mode==2);
+        match.prepare(rate);
+        configureStereoEQ(nullptr,0,0,-6,1,{});
+        setMatchedBypass(dry);
+        for(int i=0;i<20;i++)block();
+        x[0]=.25;block();x[0]=0;
+        int delay=protectionFrames(rate,mode,mode==2);
+        for(int i=0;i<1024;i++){
+            double expected=i==delay ? (dry?.1252968:.25):0;
+            assert(fabs(y[i*2]-expected)<1e-6 && y[i*2+1]==0);
+        }
+        printf("PASS: %d mode %d bypass %d impulse %d frames %.3f ms\n",rate,mode,dry,delay,1000.*delay/rate);
+    }
+    setMatchedBypass(false);
+    limiting=false;
+    match.prepare(48000);
+    auto f=design(0,70,6,8,48000,0);
+    auto mix=makeCrossfeed(.3,700,.5,48000);
+    configureStereoEQ(&f,1,-6,-6,1,mix);
+    block();block();
+    // A high-Q transient must survive all identical selections sample for sample.
+    beginBlind(&f,1,-6,mix,&f,1,-6,mix);
+    block();
+    Bank ref{};
+    ref.f[0]=f;ref.n=1;ref.gain=pow(10.,-6./20);
+    ref.crossfeed.mix=mix;
+    // Advance the reference by the same silent warm-up block.
+    for(int i=0;i<1024;i++){
+        double l=ref.run(0,0),r=ref.run(0,1);
+        ref.crossfeed.process(l,r);
+    }
+    for(int i=0;i<12;i++){
+        unsigned token=selectBlind(i%2);
+        for(int j=0;j<8;j++){
+            x[0]=j==0 ? .4:0;
+            block(64);
+            assert((settledBlind()==token)==(j==7));
+            for(int k=0;k<64;k++){
+                double l=ref.run(x[2*k],0),r=ref.run(0,1);
+                ref.crossfeed.process(l,r);
+                assert(float(l)==y[2*k] && float(r)==y[2*k+1]);
+            }
+        }
+    }
+    endBlind();block();
+    configureEQ(nullptr,0,0,0,1);
+    std::fill_n(x,2048,.25f);block();block();
+    beginBlind(nullptr,0,0,{},nullptr,0,-6,{});
+    block();
+    selectBlind(1);block(128);
+    for(int i=0;i<128;i++)assert(fabs(y[2*i]-.25*(1+(pow(10.,-.3)-1)*(i+1)/512.))<1e-7);
+    endBlind();block(512);assert(!blind.active && y[1022]==.25f);
+    limiting=true;limiter.prepare(48000,-1,true);
+    beginBlind(nullptr,0,18,{},nullptr,0,18,{});
+    block();block();assert(blindProtection());
+    for(int b:{0,1,1,0}){
+        auto token=selectBlind(b);
+        block(676);assert(settledBlind()!=token);
+        block(1);assert(settledBlind()==token);
+    }
+    endBlind();block();
+    printf("PASS: warm identical ABX, crossfeed, equal ramps, mid-switch cancel, protection flag and delayed receipt.\n");
+}
 int main(){
+    checkCrossfeed();
     // Each toggle creates a fresh aggregate that must start without a playing source.
     @autoreleasepool {
         NSDictionary *previous=nil;
@@ -356,6 +491,33 @@ int main(){
     input.mBuffers[0].mNumberChannels=1;
     run();assert(health()==-1);
     for(float sample:dst)assert(sample==0);
+    input.mBuffers[0].mNumberChannels=2;
+    // Process an off-center signal through the real callback. Check both ramp
+    // directions, exact matched bypass and eventual silence after the tail.
+    match.prepare(48000);
+    configureEQ(nullptr,0,0,0,1);
+    for(int i=0;i<960;i++){src[2*i]=.5f;src[2*i+1]=0;}
+    run();run();
+    configureStereoEQ(nullptr,0,0,0,1,makeCrossfeed(.3,700,.5,48000));
+    run();
+    for(int i=0;i<960;i++){
+        assert(fabs(dst[2*i]+dst[2*i+1]-.5)<1e-6);
+        if(i<24)assert(dst[2*i+1]==0);
+        if(i)assert(fabs(dst[2*i+1]-dst[2*i-1])<.001);
+    }
+    assert(fabs(dst[1919]-.15)<1e-6);
+    setMatchedBypass(1);run();
+    assert(dst[1918]==.5f && dst[1919]==0);
+    setMatchedBypass(0);run();
+    assert(fabs(dst[1919]-.15)<1e-6);
+    configureEQ(nullptr,0,0,0,1);
+    run();
+    for(int i=1;i<960;i++)assert(fabs(dst[2*i+1]-dst[2*i-1])<.001);
+    assert(dst[1919]==0);
+    std::fill_n(src,1920,0.f);
+    run();
+    for(float value:dst)assert(value==0);
+    printf("PASS: crossfeed callback, enable/disable fades and matched bypass.\n");
     // Check the extremes of the editor range for finite, stable coefficients.
     int combinations=0;
     for(double rate:{32000.,44100.,48000.,88200.,96000.,176400.,192000.})
@@ -371,4 +533,5 @@ int main(){
         combinations++;
     }
     printf("PASS: stereo rendering, invalid input, 37 filters, fades, clipping and %d stability cases.\n",combinations);
+    checkListening();
 }

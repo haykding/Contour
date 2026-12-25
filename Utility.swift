@@ -19,7 +19,7 @@ struct InspectKeys:NSViewRepresentable {
             heldCode=nil
             model?.endInspect()
         }
-        @objc func lostFocus(_ note:Notification){cancel();model?.curveSurface?.cancelDrag()}
+        @objc func lostFocus(_ note:Notification){cancel();model?.cancelEdit()}
         override func viewDidMoveToWindow(){
             super.viewDidMoveToWindow()
             let center=NotificationCenter.default
@@ -43,7 +43,7 @@ struct InspectKeys:NSViewRepresentable {
                 return false
             }
             if event.type == .keyDown,event.keyCode==kVK_Escape,window===event.window {
-                if let surface=model?.curveSurface,surface.gesture != nil {surface.cancelDrag();return true}
+                if model?.transaction != nil || model?.scrollingField != nil {model?.cancelEdit();return true}
                 if model?.menuPreview != nil {cancel();return true}
             }
             if event.type == .keyUp {
@@ -79,12 +79,19 @@ struct OutputPreset:Codable {
 
 extension Model {
     var currentAssignment:OutputPreset? {assignments[deviceUID]}
-    func assign(_ profile:Profile?){
-        guard !deviceUID.isEmpty else {return}
-        assignments[deviceUID]=profile.map{OutputPreset(device:device,profile:$0)}
+    @discardableResult func assign(_ profile:Profile?) -> Bool {
+        return audition == nil && assign(profile,to:deviceUID,name:device)
     }
     @discardableResult func recallDevice(_ uid:String)->Bool {
-        deviceUID=uid
+        if uid != deviceUID {
+            endAudition()
+            cancelEdit()
+            deviceUID=uid
+            defer { reconcileHistory() }
+            guard !uid.isEmpty, let assignment=assignments[uid] else {return false}
+            withoutHistory {choose(assignment.profile)}
+            return true
+        }
         guard !uid.isEmpty,let assignment=assignments[uid] else {return false}
         choose(assignment.profile)
         return true
@@ -94,14 +101,21 @@ extension Model {
         guard monitoring==nil else {return}
         monitoring=Timer.publish(every:0.25,on:.main,in:.common).autoconnect()
             .sink { [weak self] _ in self?.tick() }
+        sleepObserver=NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.willSleepNotification)
+            .sink { [weak self] _ in self?.interruptBlind() }
         termination=NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)
-            .sink { [weak self] _ in self?.flushWorking();stopEQ() }
+            .sink { [weak self] _ in self?.flushWorking();self?.stopLive() }
     }
 }
 
 struct OutputMenu:View {
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var m:Model
     var body:some View {
+        Button("Devices…"){
+            NSApp.activate(ignoringOtherApps:true)
+            if m.studio {openWindow(id:"editor");m.showStudio(.devices)} else {openWindow(id:"devices")}
+        }
         Menu("Automatic preset"){
             Text(m.device)
             if let entry=m.currentAssignment {
@@ -114,20 +128,10 @@ struct OutputMenu:View {
                 .disabled(m.deviceUID.isEmpty || (m.hasFit && m.pending))
             Menu("Assign a preset"){
                 ForEach(m.presets,id:\.name){p in
-                    Button(p.name){m.assign(p);m.choose(p)}
+                    Button(p.name){if m.assign(p) && !m.studio {m.choose(p)}}
                 }
             }.disabled(m.deviceUID.isEmpty)
-            if !m.assignments.isEmpty {
-                Divider()
-                Menu("Remove assignment for…"){
-                    ForEach(m.assignments.keys.sorted(),id:\.self){uid in
-                        if let link=m.assignments[uid] {
-                            Button(link.device+" · "+link.profile.name){m.assignments.removeValue(forKey:uid)}
-                        }
-                    }
-                }
-            }
-        }.disabled(m.deviceUID.isEmpty && m.assignments.isEmpty)
+        }.disabled(m.audition != nil || m.deviceUID.isEmpty || m.assignmentsBlocked)
     }
 }
 
@@ -164,12 +168,30 @@ struct FileActions:View {
     @ObservedObject var m:Model
     var body:some View {
         Button("Import EQ Preset…"){m.importPreset()}.keyboardShortcut("i",modifiers:[.command,.shift])
+        Button("Paste EQ…"){m.pasteEQ()}
+        Button("Refit a Copy at Output Rate…"){m.refitCopy()}
+        Menu("Backup and Restore") {
+            Button("Back Up Tunings…"){m.manageBackup()}
+            Button("Restore Tunings…"){m.manageBackup(restore:true)}
+            Button("Factory Reset…"){m.manageBackup(reset:true)}
+        }
         Menu("Export EQ Preset"){
             ForEach(PresetFormat.allCases,id:\.self){format in
                 Button(format.rawValue+"…"){m.exportPreset(format)}
             }
         }
     }
+}
+
+enum RunningCopy {
+    static var identity:String {
+        let info=Bundle.main.infoDictionary ?? [:]
+        let version=info["CFBundleShortVersionString"] as? String ?? "?"
+        let build=info["CFBundleVersion"] as? String ?? "?"
+        let channel=info["ContourChannel"] as? String ?? "Local"
+        return "Contour " + version + " (" + build + ") · " + channel
+    }
+    static func reveal(){NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])}
 }
 
 struct StatusControls:View {
@@ -180,31 +202,40 @@ struct StatusControls:View {
         openWindow(id:"editor")
     }
     var body:some View {
-        Button("Show Contour"){showEditor()}
-        Text(m.device+" · "+String(format:"%.1f kHz",m.rate/1000))
-        Text(m.slotName+" · "+m.profile.name)
-        if !m.message.isEmpty {Button("View Contour message…"){showEditor()}}
-        Divider()
-        Toggle("Live EQ",isOn:Binding(get:{m.live},set:{_ in m.toggle()}))
-        Toggle("Matched bypass",isOn:Binding(get:{m.bypassed},set:{_ in m.toggleBypass()}))
-        BypassMatchingMenu(m:m)
-        Toggle("Match A/B",isOn:$m.matchAB).disabled(m.soloID != nil)
-        Button("Switch to "+m.otherName){m.switchSlot()}.disabled(m.editingFit)
-        if m.soloID != nil {Button("End solo"){m.solo(nil)}}
-        Button("Headphone presets…"){showEditor();m.openLibrary()}
-        Menu("Presets"){
-            ForEach(m.presets,id:\.name){p in
-                Button(p.name){m.choose(p)}
+        if m.listening {
+            Button("Show Contour"){showEditor()}
+            if m.blind != nil {Button("Cancel blind test"){m.cancelBlind()}}
+        } else {
+            Text(RunningCopy.identity)
+            Button("Reveal Running Copy in Finder",action:RunningCopy.reveal)
+            Button("Show Contour"){showEditor()}
+            Text(m.device+" · "+String(format:"%.1f kHz",m.rate/1000))
+            Text(m.slotName+" · "+m.profile.name)
+            if !m.message.isEmpty {Button("View Contour message…"){showEditor()}}
+            Divider()
+            RecoveryActions(m:m)
+            Toggle("Live EQ",isOn:Binding(get:{m.live},set:{_ in m.toggle()}))
+            Toggle("Matched bypass",isOn:Binding(get:{m.bypassed},set:{_ in m.toggleBypass()}))
+            BypassMatchingMenu(m:m)
+            Toggle("Match A/B",isOn:$m.matchAB).disabled(m.soloID != nil)
+            Button("Switch to "+m.otherName){m.switchSlot()}.disabled(m.editingFit)
+            if m.soloID != nil {Button("End solo"){m.solo(nil)}}
+            Button("Headphone presets…"){showEditor();m.openLibrary()}
+            Menu("Presets"){
+                ForEach(m.presets,id:\.name){p in
+                    Button(p.name){m.choose(p)}
+                }
             }
+            Button("Audio Analyzer"){openWindow(id:"analyzer")}
+            MeterOptions(m:m)
+            OutputMenu(m:m)
+            Divider()
+            FileActions(m:m)
+            LoginControl(m:m)
+            ShortcutMenu(m:m)
+            Divider()
+            UpdateControls(model:m)
         }
-        MeterOptions(m:m)
-        OutputMenu(m:m)
-        Divider()
-        FileActions(m:m)
-        LoginControl(m:m)
-        ShortcutMenu(m:m)
-        Divider()
-        UpdateControls(model:m)
         Button("Quit Contour"){NSApp.terminate(nil)}
     }
 }
@@ -242,32 +273,95 @@ struct MeterOptions:View {
 struct UtilityCommands:Commands {
     @ObservedObject var m:Model
     @Environment(\.openWindow) var openWindow
+    static func performEdit(_ redo:Bool, model m:Model, window:NSWindow?) {
+        guard let window else { return }
+        if let text = window.firstResponder as? NSText {
+            if redo {text.undoManager?.redo()} else {text.undoManager?.undo()}
+        } else if (window.sheetParent == nil || m.showHistory) && window.attachedSheet == nil {
+            m.travel(redo:redo)
+        }
+    }
     var body:some Commands {
+        CommandGroup(replacing:.undoRedo) {
+            if !m.listening && !m.calibrating && !m.studioPreview && m.audition == nil {
+                Button("Undo " + (m.history.past.last?.name ?? "")) { Self.performEdit(false,model:m,window:NSApp.keyWindow) }.keyboardShortcut("z")
+                Button("Redo " + (m.history.future.last?.name ?? "")) { Self.performEdit(true,model:m,window:NSApp.keyWindow) }.keyboardShortcut("z",modifiers:[.command,.shift])
+                Button("Reset Selected Gain") {
+                    if let i=m.selectedTone,var b=m.toneBand(i) {
+                        b.gain=0
+                        m.replaceTone(i,b)
+                    } else if let i=m.profile.bands.firstIndex(where:{$0.id==m.selected && $0.kind != 1}) {
+                        m.profile.bands[i].gain=0
+                    }
+                }.disabled(!m.canEditStudioBand || m.library != nil || m.editingFit || m.toneDialog != nil)
+                Button("Edit History…"){openWindow(id:"editor");m.showHistory=true}.keyboardShortcut("h",modifiers:[.command,.option,.shift])
+            }
+        }
+        CommandGroup(replacing:.appInfo) {
+            Button("About Contour") {
+                NSApp.orderFrontStandardAboutPanel(options:[.applicationName:RunningCopy.identity])
+            }
+            Button("Reveal Running Copy in Finder",action:RunningCopy.reveal)
+        }
         CommandGroup(after:.appInfo){UpdateControls(model:m)}
         CommandGroup(after:.help){
-            Button("Keyboard Shortcuts"){openWindow(id:"shortcuts")}.keyboardShortcut("/",modifiers:.command)
+            if !m.listening {
+                Button("Getting Started…"){openWindow(id:"editor");m.showGuide=true}
+                Button("Keyboard Shortcuts"){openWindow(id:"shortcuts")}.keyboardShortcut("/",modifiers:.command)
+            }
         }
         CommandGroup(after:.newItem){
-            FileActions(m:m)
-            Button("Export Equalizer APO…"){m.exportPreset(.apo)}.keyboardShortcut("e",modifiers:[.command,.shift])
+            if !m.listening {
+                Button("Save As…"){openWindow(id:"editor");m.name="";m.naming=true}
+                    .disabled(m.preventSave).keyboardShortcut("s",modifiers:[.command,.shift])
+                FileActions(m:m)
+                Button("Export Equalizer APO…"){m.exportPreset(.apo)}.keyboardShortcut("e",modifiers:[.command,.shift])
+            }
         }
         CommandGroup(after:.toolbar){
-            MeterOptions(m:m)
+            if !m.listening {
+                Button(m.studio ? "Use Classic Editor":"Use Hybrid Studio"){
+                    m.changeEditor(!m.studio)
+                }.keyboardShortcut("e",modifiers:[.command,.option])
+                Divider()
+                if m.studio {
+                    Picker("Hybrid workspace",selection:Binding(get:{m.studioPage},set:{m.showStudio($0)})) {
+                        ForEach(StudioPage.allCases){ page in
+                            Text(page.rawValue).tag(page).disabled(page == .flat && m.soloID != nil)
+                        }
+                    }
+                }
+                Picker("Classic workspace",selection:Binding(get:{m.workspace},set:{m.changeEditor(false);m.workspace=$0})) {
+                    ForEach(Workspace.allCases,id:\.self){Text($0.rawValue).tag($0)}
+                }
+                MeterOptions(m:m)
+            }
         }
         CommandMenu("Audio"){
-            Button("Headphone presets…"){openWindow(id:"editor");m.openLibrary()}.keyboardShortcut("h",modifiers:[.command,.shift])
-            Button("Show Contour"){openWindow(id:"editor")}.keyboardShortcut("1")
-            Divider()
-            Button(m.live ? "Stop Live EQ":"Start Live EQ"){m.toggle()}.keyboardShortcut("l",modifiers:[.command,.shift])
-            Button(m.bypassed ? "Return to EQ":"Matched bypass"){m.toggleBypass()}.keyboardShortcut("b",modifiers:[.command,.shift])
-            BypassMatchingMenu(m:m)
-            Toggle("Match A/B",isOn:$m.matchAB).disabled(m.soloID != nil)
-            Button("Switch A/B"){m.switchSlot()}.disabled(m.editingFit).keyboardShortcut("x",modifiers:[.command,.shift])
-            Button(m.showSpectrum ? "Hide spectrum":"Show spectrum"){m.showSpectrum.toggle()}.keyboardShortcut("s",modifiers:[.command,.option])
-            Divider()
-            OutputMenu(m:m)
-            LoginControl(m:m)
-            ShortcutMenu(m:m)
+            if m.listening {
+                Button("Show Contour"){openWindow(id:"editor")}
+                if m.blind != nil {Button("Cancel blind test"){m.cancelBlind()}}
+            } else {
+                Button("Blind ABX…"){openWindow(id:"editor");m.blindResult=nil;m.showListening=true}
+                    .disabled(m.studioPreview || m.audition != nil || m.showPath || m.library != nil || m.calibrating || m.editingFit || m.naming || m.showHistory || m.showGuide || m.toneDialog != nil)
+                Button("Audio Analyzer"){openWindow(id:"analyzer")}
+                Button("Signal Path Inspector…"){openWindow(id:"editor");m.showPath=true}
+                Divider()
+                Button("Headphone presets…"){openWindow(id:"editor");m.openLibrary()}.keyboardShortcut("h",modifiers:[.command,.shift])
+                Button("Show Contour"){openWindow(id:"editor")}.keyboardShortcut("1")
+                Divider()
+                RecoveryActions(m:m)
+                Button(m.live ? "Stop Live EQ":"Start Live EQ"){m.toggle()}.keyboardShortcut("l",modifiers:[.command,.shift])
+                Button(m.bypassed ? "Return to EQ":"Matched bypass"){m.toggleBypass()}.keyboardShortcut("b",modifiers:[.command,.shift])
+                BypassMatchingMenu(m:m)
+                Toggle("Match A/B",isOn:$m.matchAB).disabled(m.soloID != nil)
+                Button("Switch A/B"){m.switchSlot()}.disabled(m.editingFit).keyboardShortcut("x",modifiers:[.command,.shift])
+                Button(m.showSpectrum ? "Hide spectrum":"Show spectrum"){m.showSpectrum.toggle()}.keyboardShortcut("s",modifiers:[.command,.option])
+                Divider()
+                OutputMenu(m:m)
+                LoginControl(m:m)
+                ShortcutMenu(m:m)
+            }
         }
     }
 }
@@ -279,7 +373,7 @@ final class AudioHotkeys {
     private var keys=[EventHotKeyRef]()
     private weak var model:Model?
     private func perform(_ index:UInt32){
-        guard let m=model,!m.editingFit,!m.naming,NSApp.modalWindow==nil else {return}
+        guard let m=model,!m.listening,!m.editingFit,!m.naming,NSApp.modalWindow==nil else {return}
         switch index {
         case 1:m.toggle()
         case 2:m.toggleBypass()
@@ -345,32 +439,39 @@ struct ShortcutMenu:View {
 }
 
 struct ShortcutGuide:View {
+    var studio=false
+    var dark=true
+    private var palette:StudioPalette {StudioPalette(dark:dark)}
+
     private func group(_ title:String,_ rows:[(String,String)])->some View {
         VStack(alignment:.leading,spacing:7){
-            Text(title).font(.headline).foregroundStyle(mint)
+            Text(title).font(.headline).foregroundStyle(studio ? palette.accent:mint)
             ForEach(rows.indices,id:\.self){i in
                 HStack {
                     Text(rows[i].0)
                     Spacer()
                     Text(rows[i].1).font(.system(size:12,weight:.medium,design:.rounded))
                         .padding(.horizontal,7).padding(.vertical,3)
-                        .background(.white.opacity(0.09),in:RoundedRectangle(cornerRadius:5))
+                        .background(studio ? palette.inset:Color.white.opacity(0.09),in:RoundedRectangle(cornerRadius:5))
                 }
             }
-        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(studio ? palette.panel:panel,in:RoundedRectangle(cornerRadius:12))
     }
     var body:some View {
         HStack(alignment:.top,spacing:14){
             VStack(spacing:14){
                 group("Personal EQ · Edit curves",[("Gain","↕ Drag"),("Frequency","↔ Drag"),("Lock frequency","⇧ Drag"),("Q · Five bands","⌥ ↕ Drag"),("Band options","Right-click"),("Inspect · Live EQ","Hold I"),("Cancel drag or preview","Esc")])
+                if studio {
+                    group("Listening Lab",[("Monitor","A / B / X"),("Choose answer","1 / 2"),("Submit","Return"),("Cancel","Esc")])
+                }
                 group("Playback",[("Live EQ","⇧⌘L"),("Matched bypass","⇧⌘B"),("Switch A/B","⇧⌘X"),("Spectrum","⌥⌘S")])
             }
             VStack(spacing:14){
                 group("Windows and presets",[("Show Contour","⌘1"),("Keyboard shortcuts","⌘/"),("Headphone presets","⇧⌘H"),("Import preset","⇧⌘I"),("Export Equalizer APO","⇧⌘E")])
-                group("Calibration",[("Undo","⌘Z"),("Redo","⇧⌘Z")])
+                group("Editing",[("Undo","⌘Z"),("Redo","⇧⌘Z"),("History","⇧⌥⌘H"),("Adjust field","⌥ Scroll"),("Fine adjustment","⇧⌥ Scroll"),("Reset gain or field","Double-click")])
                 group("Optional global shortcuts",[("Live EQ","⌃⌥⌘L"),("Matched bypass","⌃⌥⌘B"),("Switch A/B","⌃⌥⌘X")])
             }
-        }.frame(width:610).padding(20).preferredColorScheme(.dark)
+        }.frame(width:610).padding(20).background(studio ? palette.window:Color(white:0.068)).preferredColorScheme(studio && !dark ? .light:.dark)
     }
 }
 
@@ -393,12 +494,25 @@ struct CurveBar:View {
             Spacer(minLength:0)
             hint("↕","Gain")
             hint("↔",m.profile.toneSettings.usePersonal ? "Hz":"Mid Hz")
-            hint("⇧ Drag","Gain only")
+            hint("⇧","Lock Hz")
+            hint("⇧⌥ Scroll","Fine")
             if m.profile.toneSettings.usePersonal {hint("⌥ Drag","Q")}
             hint("Hold I",m.live && !m.bypassed ? "Inspect":"Inspect · EQ off")
             Button{openWindow(id:"shortcuts")}label:{Image(systemName:"questionmark.circle")}
                 .help("Keyboard Shortcuts (⌘/)").accessibilityLabel("Keyboard Shortcuts")
             Button("Done"){m.editToneCurves=false}
         }.font(.caption).padding(.horizontal,18)
+    }
+}
+
+extension PresetStorage {
+    @MainActor func exportOriginal(){
+        let panel=NSSavePanel()
+        panel.title="Export original data for recovery"
+        panel.message="Keep this file private. It can include preset names and output identifiers."
+        panel.nameFieldStringValue=key+"-original.data"
+        guard panel.runModal() == .OK, let url=panel.url else {return}
+        do {try recoveryCopy().write(to:url,options:.atomic)}
+        catch {NSAlert(error:error).runModal()}
     }
 }

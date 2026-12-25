@@ -2,7 +2,7 @@ import AppKit
 
 // Draw at Finder points, including a second representation for Retina screens.
 let size = NSSize(width: 680, height: 500)
-let mint = NSColor(srgbRed: 0.34, green: 1, blue: 0.76, alpha: 1)
+let mint = NSColor(srgbRed: 1, green: 0.39, blue: 0.12, alpha: 1)
 
 func label(_ text: String, y: CGFloat, font: NSFont, color: NSColor) {
     let line = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
@@ -33,8 +33,8 @@ func paint() {
             path.stroke()
         }
     }
-    label("Contour", y: 300, font: .systemFont(ofSize: 42, weight: .semibold), color: .white)
-    label("Drag Contour to Applications to install", y: 267,
+    label("Contour 1.10.0", y: 300, font: .systemFont(ofSize: 29, weight: .semibold), color: .white)
+    label("Drag Contour 1.10.0 to Applications", y: 267,
           font: .systemFont(ofSize: 17, weight: .medium), color: .init(white: 0.88, alpha: 1))
     // Finder chooses black or white text according to the system appearance.
     for center in [176.0, 504.0] {

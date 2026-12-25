@@ -1,75 +1,57 @@
-<img align="right" width="96" src="docs/images/icon.png" alt="Contour app icon">
+<p align="center"><img src="Assets/Contour.png" width="108" alt="Contour app icon"></p>
 
-# Contour
+# Contour 1.10.0
 
-**System-wide headphone EQ for macOS.** Choose a headphone preset, adjust the response directly on the graph and compare two tunings at matched loudness. Contour processes the default stereo output locally.
+**System-wide headphone EQ for macOS.** Start with a preset for your headphones, adjust it by ear, then compare the result at matched loudness. Your tuning follows audio from music players, browsers and other apps.
 
-[**Download Contour 1.5.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.5.0/Contour-1.5.0-arm64.dmg) · [Installation guide](docs/INSTALL.md) · [User guide](docs/GUIDE.md) · [Releases](https://github.com/haykding/Contour/releases/latest) · [Report an issue](https://github.com/haykding/Contour/issues)
+[**Download Contour 1.10.0 for Apple silicon**](https://github.com/haykding/Contour/releases/download/v1.10.0/Contour-1.10.0-arm64.dmg) · [Installation](docs/INSTALL.md) · [Release notes](https://github.com/haykding/Contour/releases/tag/v1.10.0) · [Stable 1.5.0](https://github.com/haykding/Contour/releases/tag/v1.5.0)
 
-macOS 14.4 or later · No Terminal required
+Requires macOS 14.4 or later. **1.10.0 is a public preview.** It installs alongside 1.5.0 and uses separate preferences. Quit one copy before opening the other. The app is ad hoc signed and has no Apple notarization.
 
-Open the DMG and drag **Contour** to **Applications**. If upgrading, quit Contour first.
+![Personal EQ in Porcelain, with five controls linked to a response curve](docs/images/1.10/Porcelain-930x870.png)
 
-<img align="right" width="205" src="docs/images/dmg-warning.png" alt="Contour-1.5.0-arm64.dmg Not Opened alert with Done below Move to Trash">
+## Find a sound you like
 
-### If macOS says “DMG Not Opened”
+1. **Choose your headphones.** Search 8,850 offline presets in **Headphones**. During a preview, hold **O** to hear the original signal. Release it to hear the preset again.
+2. **Adjust the sound.** Drag a point on the graph or turn its matching dial. Try a little more bass, then adjust the presence band to bring vocals forward or back.
+3. **Compare two versions.** Copy A to B, change one setting in B and turn on **Match A/B**. Switch between the two to hear which you prefer at similar loudness.
 
-Contour is ad hoc signed and has not been notarized by Apple. macOS may block the disk image before you can see the installer.
+## What you can do
 
-1. Click **Done**. If you trust this download, open **System Settings → Privacy & Security**.
-2. Scroll to **Security**, find **Contour-1.5.0-arm64.dmg** and click **Open Anyway**. Confirm when prompted.
-3. Drag **Contour** into **Applications**, eject the disk image and open the app from Applications. If the same verification alert appears for **Contour.app**, repeat the steps for the app.
-
-**Stop if macOS reports malware or a damaged file.** [Apple’s guidance](https://support.apple.com/en-us/102445)
-
-<br clear="right">
-
-## Tune your headphones
-
-![Contour 1.5.0 showing the five Personal EQ handles and their matching gain, frequency and Q controls](docs/images/personal-curves.png)
-
-1. **Find your headphones.** Press **⇧⌘H** to search 8,850 offline presets across 660 brands. The waveform icon marks the 6,814 presets with measurements.
-2. **Choose your sound.** For a measured preset, open **Calibrate** to preview a target and fit up to 20 filters. **Apply fit** keeps your Personal EQ settings. The dashed purple curve is the target. Yellow shows the predicted response, which can vary with headphone fit and pads.
-3. **Adjust by ear.** In **Personal EQ → Edit curves**, drag a letter vertically for gain or horizontally for frequency. Hold **Shift** to lock frequency or **Option** to adjust Q in Five bands. Press **Esc** to cancel a drag.
-4. **Listen.** Enable **Live EQ** and allow system audio access. Hover over a band and hold **I** to hear its frequency range. Release to hear the full mix. Right-click a handle for precise edits or a four-second preview.
-
-[Personal EQ controls](docs/GUIDE.md#personal-eq-20) · [Keyboard shortcuts](docs/GUIDE.md#keyboard-shortcuts) · [Headphone library](docs/GUIDE.md#headphone-presets)
-
-## Compare and refine
-
-| Compare measurements | Design a target |
+| Feature | How it helps |
 | --- | --- |
-| ![Four HD 660S2 measurement sources overlaid in Auto Flat](docs/images/calibration-sources.png) | ![Custom target with editable frequency and gain points](docs/images/calibration-design.png) |
+| Auto Flat | Choose a target and see how closely your headphones could follow it. Preview the correction before applying it. |
+| Personal EQ | Use three or five tone controls to shape the sound without rebuilding the headphone correction. |
+| Parametric EQ | Edit frequency, gain and width for up to 32 filters. Hold **I** to listen closely to the selected band. |
+| Listening Lab | Hear two tunings and try to identify a hidden sample in a blind ABX test. |
+| Audio Analyzer | See which frequencies are active and how closely the left and right channels track each other. |
+| Signal path | Select a processing step to inspect its settings. Check levels before and after limiting. |
+| Output protection | Automatic preamp lowers gain to leave room for boosts. The true-peak limiter catches peaks between samples. |
+| Devices | Recall a different preset when you switch between outputs, such as a USB DAC and Bluetooth headphones. |
+| Measurement import | Compare a compatible measurement file with the library curve. Choose explicitly whether to use it for a fit. |
+| Hardware export | Preview how a tuning translates to a simpler EQ and save a text copy. Contour never writes to the device. |
 
-- **[Auto Flat](docs/GUIDE.md#calibrate--auto-flat-20)** lets you set the correction range, smoothing, strength and boost or cut limits. Compare the predicted error before and after fitting.
-- **[A/B and matched bypass](docs/GUIDE.md#compare-two-tunings)** let you compare two tunings or check the original sound. Turn on **Match A/B** to reduce loudness differences.
-- **[Parametric EQ](docs/GUIDE.md#tuning)** supports up to 32 filters and separate left and right adjustments. Use **Layers** to show individual filters, the spectrum and stereo meters.
-- **[Output protection](docs/GUIDE.md#output-protection)** includes automatic preamp, adjustable headroom and an optional 8× true-peak limiter.
-- **[macOS controls](docs/GUIDE.md#macos-controls)** include menu bar access, automatic presets per output, launch at login and Equalizer APO or AutoEq preset exchange.
+## Inside Hybrid Studio
 
-## Install on macOS
+| Personal EQ in Graphite | Auto Flat in Porcelain |
+| --- | --- |
+| ![Graphite editor with frequency controls](docs/images/1.10/Graphite-930x870.png) | ![Measured, target and predicted curves](docs/images/1.10/Porcelain-Flat-930x870.png) |
+| **Blind comparison** | **Parametric EQ** |
+| ![Listening Lab with A, B and X](docs/images/1.10/Graphite-Trial-930.png) | ![Filter table and selected band editor](docs/images/1.10/Graphite-Parametric-930x870.png) |
 
-[Install with Finder](docs/INSTALL.md#install-with-finder) or [update an existing installation](docs/INSTALL.md#update-or-remove). Quit Contour before replacing an older copy. In 1.5.0, choose **Contour → Check for Updates…** for manual checks. Automatic checks and downloads are optional.
+Screenshots use offline examples. The predicted curve estimates the result from a measurement and the selected filters. It cannot measure the fit of your own headphones.
 
-[Buy me a coffee](https://buymeacoffee.com/haykding)
+## Before you try it
 
-## Development
+- **Live EQ** requires macOS system audio access. Audio processing happens locally.
+- **Small audio buffers** can miss deadlines under heavy CPU load, including during 96 kHz blind comparisons. Hardware validation is still open. Use [1.5.0](https://github.com/haykding/Contour/releases/tag/v1.5.0) if you prefer the stable release.
+- [Read the guide](docs/GUIDE.md) or [report a problem](https://github.com/haykding/Contour/issues). Include the macOS version, output device, sample rate and steps to reproduce it.
 
-The first build fetches checksum-pinned [Sparkle 2.11.0](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.0). See [update packaging](docs/UPDATES.md) for signed builds.
+## Build from source
 
-Run `./build.sh` to create a local Contour.app, then `./test.sh` for audio and bundle checks. Run `./qa.sh` in a macOS desktop session for offline UI tests, screenshots, benchmarks and sanitizer checks. See [audio reference tests](docs/STANDARDS.md) for the optional IEC, ITU and EBU suite. The implementation uses SwiftUI, AppKit, Core Audio and Accelerate.
+Use the [1.10.0 source](https://github.com/haykding/Contour/tree/v1.10.0) on macOS with Swift and the Command Line Tools. Run `zsh build.sh` to create `Contour 1.10.0.app`, then `zsh test.sh` for DSP and packaging checks. The first build fetches checksum-pinned [Sparkle 2.11.0](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.0). The preview has no automatic update feed.
 
-For additional offline checks, run `Tools/check-render.sh` for render stress tests and benchmarks or `python3 Tools/check-true-peak.py` for an independent 32× peak check with NumPy and SciPy.
-
-### Package a disk image
-
-After building, use a Python environment with `dmgbuild==2.0.0` installed. These commands package the local app for its build architecture.
-
-```sh
-mkdir -p .build/release
-swift Tools/InstallerArt.swift
-dmgbuild -s Tools/dmg.py "Contour 1.5.0" ".build/release/Contour-1.5.0-$(uname -m).dmg"
-```
+Run `zsh qa.sh` in a macOS desktop session for offline regression and UI checks. See [audio reference tests](docs/STANDARDS.md) for the optional standards suite.
 
 ## Credits and licensing
 

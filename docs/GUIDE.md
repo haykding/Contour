@@ -1,6 +1,52 @@
 # Contour user guide
 
-[Install Contour](INSTALL.md) and open it from Applications. The app starts with live processing off. Edits to the working curve persist across launches. Use Save as before switching presets to keep your own versions.
+[Install Contour](INSTALL.md) and open it from Applications. The app starts with live processing off. Edits to the working curve persist across launches. Use Save As before switching presets to keep your own versions.
+
+## Hybrid Studio · Contour 1.10.0
+
+Open **Contour 1.10.0** in Applications. The preview has separate preferences. Quit any other copy before enabling Live EQ.
+
+Choose Porcelain or Graphite in the header. Use **Headphones** to find a source, then **Use & calibrate** to open Auto Flat. Apply the fit before comparing. **Personal EQ** shapes the result and **Parametric EQ** edits the numbered filters. **Presets** manages saved copies. **Devices** stores a separate copy for each output. Selecting a device does not switch macOS audio.
+
+Select a signal block to open the inspector. At smaller window sizes use **Audio → Signal Path Inspector…**. For the blind comparison use **Blind test**. Choosing **Classic** in the footer keeps your current slots and saved data. Return with **Use Hybrid Studio** in the View menu. The following Listen, Calibrate and Expert instructions describe Classic.
+
+### Compare, inspect and export
+
+In **Headphones**, preview a preset and hold **O** or **Hold Original** to compare. Release to return to the preview. Choose **Keep** to use the tuning or **Cancel** to restore the previous one.
+
+Choose **Audio → Audio Analyzer** to see the spectrum and stereo correlation. **Compact view** switches to a smaller display. The analyzer needs processed audio for live readings.
+
+Choose **Presets → Files → Export slot A for hardware** (or slot B) to preview a generic EQ layout. Check the error curve before saving a text copy. Enter the values into your hardware separately.
+
+## Everyday listening in Classic
+
+Classic offers Listen, Calibrate and Expert views. Contour remembers the last view. Reopen **Help → Getting Started** whenever you need setup or permission guidance. Live EQ stays off until you enable it.
+
+- **Listen** keeps Personal EQ, meters, output, protection and comparisons together. Turn on Graph to see the response.
+- **Calibrate** adds measurement sources, target design, Auto Flat and fit previews. Compare predictions with measurements before applying.
+- **Expert** includes parametric filters, graph layers, solo and diagnostics.
+
+<img width="800" src="images/listen.png" alt="Listen view showing the headphone picker, Personal EQ and meters">
+
+Open **Headphones** and pin a model to find it in **Favorites**. With Live EQ already enabled, choose **Audition** to hear its catalog tuning. **Cancel** returns to the original sound. **Keep** replaces the active slot in one undoable edit. Changing outputs ends the preview. Your assigned preset stays unchanged.
+
+A dot and **Working copy** mean this tuning differs from the saved version. Use **Save As** (⇧⌘S) to keep a separate copy. Replacing a saved name changes the library. Undo reverses tuning edits only.
+
+### Edit history and precision
+
+Use **Edit → Undo** (⌘Z), **Redo** (⇧⌘Z), or **Edit History** (⇧⌥⌘H) to review changes. History lasts for this session and keeps up to 100 edits per output, sample rate and A/B slot. Drag continuously for one edit. Escape cancels the drag. If an output recalls a different tuning, Contour discards incompatible history for that slot. Text editing and calibration target points have their own undo.
+
+Double-click a handle or choose **Edit → Reset Selected Gain** to reset gain to 0 dB while keeping frequency and Q. Double-click a number or open its reset menu for the field default. Hold Option while scrolling over a number, or use the up and down arrows while typing. Add Shift for a tenth of a step. Press Return to commit typed changes or Escape to discard them. Higher Q narrows a bell filter.
+
+Use Tab and Shift-Tab between fields. Press Space on the stereo meter to reset its peak history. With Differentiate Without Color enabled, the graph uses different line patterns and underlines active layers. Increase Contrast brightens scale labels. Reduce Transparency makes graph readouts opaque and Reduce Motion disables editor transitions.
+
+### Back up and restore
+
+Use **File → Backup and Restore**. Store the backup locally. It includes both tunings, pending drafts, presets, output identifiers and assignments, favorites, view, meter, matching and protection preferences. It excludes edit history, external files, login, updates and global shortcuts. Manual DAC notes stay on this Mac through restore and reset. If a library or assignment contains protected records, use Preset Recovery to export the original data before attempting repair. Keep the file private.
+
+Turn off Live EQ before restoring or resetting. Review the affected data, confirm and choose a new, unused filename for a safety backup. Contour reads it back before replacing data. If validation or writing fails, the operation stops. To reverse a reset, restore that backup. Apply any restored drafts before quitting.
+
+**About Contour** and the menu bar utility identify the running build. Use **Reveal Running Copy in Finder** to locate it.
 
 ## macOS controls
 
@@ -10,9 +56,31 @@ The sliders icon in the macOS menu bar keeps Contour accessible when the editor 
 
 ### Device profiles
 
-With your output selected in macOS, open **Audio → Automatic preset** or the menu bar equivalent. **Use current tuning** stores a snapshot for that device. **Assign a preset** stores and selects one of the listed profiles. Repeat for each device. Assignments use the Core Audio device UID and are independent of the preset library. To update a snapshot after editing, use **Use current tuning** again. The removal submenu also lists disconnected devices.
+Open **Audio → Devices…** from Contour or choose **Devices…** in the menu bar. The header identifies the current macOS output and shows why Live EQ is off. Select any connected or remembered output, including a disconnected pair of headphones. Check the identifier under its name when two devices look alike. Selecting a row leaves the macOS output alone.
 
-When the app starts or the default output changes, a matching assignment loads into the current slot. Live EQ only resumes on a supported assigned output if it was running before the switch. Unassigned outputs leave processing off. A change of sample rate refits eligible Auto Flat filters.
+Choose **Assign…** to save the current tuning or a listed preset as a snapshot. For recognized headphone names, **Search headphone presets…** opens a suggested search. Review the model, source and fixture before choosing **Assign snapshot**. A generic DAC cannot identify the headphones plugged into it.
+
+**Replace…** updates the saved snapshot. **Remove…** clears the assignment and keeps the device and its manual settings. Editing a snapshot leaves playback and both working slots alone. **Recall now** loads the current output’s snapshot into the active slot. Save any edits you want to keep first. The **Audio → Automatic preset** shortcuts still let you store the current tuning or assign and immediately load a listed preset.
+
+When Contour starts or the default output changes, a matching assignment loads into the current slot. Changes to the original preset in the library do not update that snapshot. Live EQ only resumes on a supported assigned output if it was running before the switch. Unassigned outputs leave processing off. A change of sample rate refits eligible Auto Flat filters.
+
+### External DAC / Amp
+
+In **Devices**, select an output and choose **Edit settings…**. Enter the volume on the hardware display in dB, such as −18. Leave it blank if unavailable. Choose Low, High, Unknown or a numeric gain in dB. Zero is a reading. Low and High have no assumed dB equivalent. Choose **Save** to keep the values for that output, or **Clear values** and **Save** to remove them.
+
+Update these notes manually whenever you change the physical controls. Contour does not read or adjust the hardware, macOS volume or mute through this panel. The readings have no effect on EQ, A/B matching, limiting, digital peaks or clipped frames. They do not estimate listening loudness.
+
+### Recover presets and output assignments
+
+If Contour finds an unreadable entry, it keeps the readable entries available and saves a private copy of the original collection in `~/Library/Application Support/Contour/Recovery`. Unsupported entries stay in the collection when you edit other entries. If several readable presets have the same name, the first is shown. Deleting it can reveal another copy on the next launch.
+
+If Contour cannot read a collection safely or verify its backup, that collection becomes read-only. Choose **Preset Recovery…** beside the warning to export the original for repair. Keep the file private because it can include output identifiers and preset names. If storage was unavailable, restore access or free space and reopen Contour. An unreadable document needs repair or restoration from a known good copy before editing can resume.
+
+### Recover Live EQ
+
+If startup fails, stereo buffers are invalid, or callbacks stop advancing for more than three seconds, Contour explains what happened. **Playback can get louder when processing stops**, especially with a negative preamp. Check your listening level and the selected output. Choose **Restart Audio** for one attempt on the same output, or **Keep Audio Off** to dismiss the failure. Changing the output or stream rate cancels that restart. A failed retry leaves Live EQ off.
+
+Open **Audio → Audio Diagnostics…** to preview the build, output rate, stream format, callback state and failure reason. **Copy Diagnostics** puts only that preview on the clipboard. Closing it leaves the clipboard alone. The preview excludes device identifiers, names, audio and logs.
 
 ### Keyboard shortcuts
 
@@ -22,6 +90,9 @@ Open **Help → Keyboard Shortcuts** with **⌘/**. The **?** button under the g
 
 | Action | In Contour | Optional global shortcut |
 |---|---|---|
+| Undo or redo tuning | ⌘Z or ⇧⌘Z | |
+| Edit History | ⇧⌥⌘H | |
+| Save As | ⇧⌘S | |
 | Show editor | ⌘1 | |
 | Headphone presets | ⇧⌘H | |
 | Live EQ | ⇧⌘L | ⌃⌥⌘L |
@@ -36,11 +107,19 @@ Enable system-wide controls in **Audio → Global shortcuts**. If one is already
 
 ### Exchange presets
 
-Use **File → Import EQ Preset…** for UTF-8 text. **Save** adds a unique name to the library without changing playback. **Save and Select** also replaces the active tuning. **File → Export EQ Preset** exports the applied filters, active tone adjustments and current preamp. End solo first. These text formats store the sound settings, not Auto Flat editing options or A/B session state.
+Use **File → Import EQ Preset…** for UTF-8 text or **File → Paste EQ…** to read the clipboard once. Both show the preamp and filter list for review. Cancel leaves both slots, the library and device assignments unchanged. For measurements use **Calibrate → Sources**. **Save** adds a unique name to the library without changing playback. **Save and Select** also replaces the active tuning. **File → Export EQ Preset** exports the applied filters, active tone adjustments and current preamp. End solo first. These text formats store the sound settings, not Auto Flat editing options or A/B session state.
 
 - [Equalizer APO](https://sourceforge.net/p/equalizerapo/wiki/Configuration%20reference/) supports stereo preamp, on/off filters, left/right routing, peaks, notches and low/high shelves. Only EQ data is read. Includes, executable expressions, convolution and other processing commands are rejected.
 - [AutoEq ParametricEQ](https://github.com/jaakkopasanen/AutoEq/blob/master/results/oratory1990/over-ear/Sennheiser%20HD%20660S2/Sennheiser%20HD%20660S2%20ParametricEQ.txt) and FixedBandEQ text with standard PK, LSC and HSC filters can be imported. Parametric export uses enabled stereo filters. Choose Equalizer APO for split channels and notches.
 - **GraphicEQ** represents a stereo response curve. Export includes preamp in the sampled values. Import approximates the curve with up to 20 parametric filters at the current rate. Check the result before listening, especially for narrow notches.
+
+### Refit a copy at the output rate
+
+Use **File → Refit a Copy at Output Rate…** if you know the original filter design rate. Contour fills it in for generated fits. Leave unknown rates alone. A file’s music sample rate alone cannot tell you how a preset was designed.
+
+**Preview** compares the original EQ shape with the filters at the current output rate. It adjusts the numbered filters while keeping their types, channel routing and personal tone. The graph shows remaining left (teal) and right (orange) errors on a logarithmic scale from 20 Hz to the lower of 20 kHz and the two usable rate limits. The middle line is zero and the vertical scale follows the displayed peak. The RMS figures compare unchanged and refitted filters on this same grid before preamp. Narrow notches and peaks between grid points can differ more.
+
+**Save** creates a separately named copy. **Save and Select** also changes the active slot. The original saved preset stays in the library. Save unsaved edits first if you plan to select the copy. The copy keeps manual trim or automatic preamp mode. Check the resulting headroom. Converted filters stay fixed on subsequent device changes. Unedited Auto Flat fits retain their existing automatic rate adaptation.
 
 ## Compare two tunings
 
@@ -56,6 +135,30 @@ Choose **Audio → Bypass matching** or **Bypass matching** in the menu bar util
 
 - **Fixed · IEC 60268-1** (default) estimates a constant offset using the [simulated programme spectrum, Table 2](https://meganorm.ru/Data2/1/4293759/4293759039.pdf#page=11). No noise is played. Contour interpolates relative third-octave levels in dB on a logarithmic grid from 20 Hz to about 20 kHz, limited by the device rate. It applies BS.1770 K-weighting to the reference and compares the summed stereo power before and after the filters, tone and preamp. **IEC fixed** displays the resulting bypass gain. It stays constant as the music changes. Editing a tuning while bypassed ramps to the new offset over 100 ms. This reference estimate cannot guarantee equal perceived loudness for every recording or headphone.
 - **Adaptive · Short-term LUFS** starts from the IEC estimate and follows the actual audio, including during bypass. It compares K-weighted stereo loudness using [ITU-R BS.1770](https://www.itu.int/rec/R-REC-BS.1770/en) and a rolling [EBU short-term window](https://tech.ebu.ch/files/live/sites/tech/files/shared/tech/tech3341.pdf). **Measuring** starts applying live estimates after 400 ms. **LUFS match** appears after three seconds. Compensation updates every 100 ms, which can change bypass dynamics. **Hold** freezes the gain during very quiet passages.
+
+## Precision Listening
+
+### Blind ABX
+
+Set up two tunings in A and B, finish any solo or audition, and start Live EQ on your chosen output. Choose **Blind test** in Hybrid Studio or **Audio → Blind ABX…**. Finish or leave Auto Flat first. Each run has **10 trials**. Contour freezes the applied settings, including tone, preamp and crossfeed. It lowers the louder IEC estimate to the quieter one, even when ordinary Match A/B is off. Matched bypass pauses for the test.
+
+1. Choose **Start 10 trials**. Each trial starts on A. The app independently assigns X to A or B with equal probability before the run. Repeats are possible.
+2. Click **A**, **B** or **X**, or press the corresponding letter, as often as you like. Both reference filters keep processing the same input. Each selection uses a 512-frame transition. Wait for the controls to become available again.
+3. Listen to X and wait for the transition to finish. Choose **X is A** or **X is B**. Hybrid Studio lets you change your selection with **1** or **2**. Press **Return** or click **Submit** to commit it. Classic submits on selection. The next trial starts without showing the answer. Graphs, levels, preset names and conflicting shortcuts stay hidden or unavailable during the test.
+
+The final score measures **discrimination**. It cannot tell you which tuning you prefer. The one-sided p-value is the probability of at least that many correct answers in ten independent fair guesses. For example, 8/10 gives 0.0546875, 9/10 gives 0.0107421875 and 10/10 gives 0.0009765625. Picking the best of several runs changes the odds. Matching is an estimate and the shared limiter can affect what you hear. A warning appears if the renderer detected limiting or clipping during the run.
+
+Finish, press Escape, choose **Cancel test** or close the editor to return to the previous tuning and bypass setting. Incomplete runs have no score. Test answers are temporary. If the output or sample rate changes, the Mac sleeps or the audio stream fails, the test ends and Live EQ stops. Check the output and listening level before restarting.
+
+### Signal Path Inspector
+
+Open **Audio → Signal Path Inspector…**, the ear menu or **Signal Path…** in Devices. With Live EQ off, the inspector describes the configured path. With it on, the capture format is the validated stereo Float32 tap. The physical stream format is shown separately when the device reports a single readable PCM output stream.
+
+On the wet path, Contour applies the combined preamp and A/B adjustment, numbered correction filters, tone and crossfeed. Matched bypass blends in the gain-adjusted dry input. Frequency Inspect precedes output protection. The final clamp follows the limiter. The measured peak is digital, after protection and before clamping. The inspector also shows gain reduction, clipped frames and true peak when available.
+
+Hybrid Studio shows sample peaks in dBFS before the limiter and after the final clamp. The maximum output true peaks use dBTP. Hold freezes the display while audio continues. Inactive, stale and unavailable readings are separate from silence. The compact meter follows the pre/post position setting. Select **Stereo Meters** to change the meter options. No intermediate stage or physical headphone levels are inferred.
+
+The known delay covers limiter buffering. At 48 kHz it is 0 frames with the limiter off, 96 frames with sample detection or 165 frames with true-peak detection. Matched bypass retains this delay. Crossfeed delays only the mixed component. Capture and converter latency remain unknown. Manual DAC notes are for reference only. These readings cannot establish acoustic loudness or bit-perfect output.
 
 ## Listening
 
@@ -170,8 +273,13 @@ The fitter uses up to 20 filters at the current output rate. Unedited generated 
 
 Select a headphone with a measurement using **⇧⌘H**, then choose **Calibrate** above the graph. The sheet previews changes without changing playback. Start with **Fixture reference** for the selected source, or choose **Neutral** or **Warm** to apply Contour’s tone adjustments to that reference. **Flat** and **Custom** are absolute targets. Existing saved fits keep their original target and fitting behavior until you explicitly apply a new calibration.
 
-- **Sources** overlays measurements for the exact model name. The primary measurement stays white. Select a different primary in the headphone browser. Overlay checkboxes only affect visibility. The dashed mint line shows the target and yellow shows the predicted response of the primary measurement with the proposed filters. Hover for frequency, measured level, target, predicted level and effective correction strength.
+- **Sources** overlays measurements for the exact model name. The primary measurement stays white. Select a different primary in the headphone browser. Overlay checkboxes only affect visibility. The dashed purple line shows the target and yellow shows the predicted response of the primary measurement with the proposed filters. Hover for frequency, measured level, target, predicted level and effective correction strength.
+- **Compare file…** in Sources adds a temporary mint dash-dot trace. Open UTF-8 CSV or text up to 4 MB with at least ten increasing Hz and dB pairs covering 300–1,000 Hz. Use two-column Squiglink exports, REW text with a labeled phase column, or a labeled stereo table in Frequency, Left dB, Right dB order. Separators can be spaces, commas, tabs or semicolons. Use decimal points, or decimal commas with tabs or semicolons. Export ambiguous channels separately. Use raw measurements before compensation.
+- **Channel** selects the displayed trace for stereo data. Each trace is aligned to the primary by its average over 300–1,000 Hz. The offset and frequency limits appear beside the filename. Canceling a replacement or opening an invalid file leaves the previous comparison in place. **Remove**, **Primary only** or closing the sheet clears the temporary comparison.
+- **Use for fit** requires an explicit channel, the exact known fixture of the selected catalog entry, **Fixture reference** and your confirmation of the measurement conditions. Check the revision, pads or tips, seal and DSP mode. Declared channel, fixture and target comments must agree with your choices. Generic 711 and unknown fixtures are comparison-only. Contour cannot verify the setup from the response itself.
+- When you choose **Use for fit**, the file becomes the sole measurement for both ears. Only the overlap of the measurement, target grid and usable output bandwidth is fitted. The selected correction range further restricts filter centers. **Use bundled source** switches back to catalog fitting. **Apply fit** keeps the aligned grid, filename, declared source if present, channel, fixture, normalization and catalog reference with the tuning. The original file can then be moved. Use **Save as** for a named preset.
 - **Correction** sets the frequency range, global and regional strengths, filter budget (2–20), smoothing and limits. Adaptive smoothing starts at 1/12 octave, widens to one octave near 20 kHz and widens earlier when sources disagree. Turn it off to choose another smoothing policy.
+- **Preserve bass** requests zero correction below 250 Hz. Expand **Regional tolerance and boost** to choose an acceptable deviation in each of five frequency regions. The fitter prioritizes errors beyond your tolerance after applying strength and protective limits. **No boost** suppresses positive requests and penalizes positive combined gain in that region. Filter overlap can still change protected frequencies. Check the achieved minimum and maximum EQ in **Deviation**. Global limits still constrain the combined correction. Tolerance describes your preference, not measurement uncertainty. Leave all values at zero and both options off for the original fit.
 - **Protect narrow dips** compares local depressions with a half-octave average. It tapers excess requested boost as dip depth increases from 2 to 4 dB, leaving up to 0.5 dB above the broad correction request for deep dips. White ticks mark affected frequencies. Filter overlap can still change the final level at those points. Use **Limits** for hard bounds on the combined correction.
 - **Weight by reliability** multiplies the chosen strength by a frequency-dependent heuristic and reduces it further where different sources with the same form and reference shape disagree. Measurements are aligned over 300–1,000 Hz for comparison. A single-source fit uses only the frequency heuristic. This is an estimate, not a calibrated probability.
 - **Smart stop** skips further peaking filters if the next candidate reduces in-range RMS error against the requested correction by less than 0.02 dB, before final refinement and gain limits. Disable it to let the original fitter work up to the budget. The budget is a maximum.
@@ -211,7 +319,22 @@ Regional strength interpolates on a log frequency scale. At 80% global strength 
 
 Select **Auto Flat** for the selected headphone correction, then adjust Bass, Mid and Treble under the graph. All three start at 0 dB. The controls work with any preset and leave its numbered filters unchanged. Bass and Treble use 120 Hz and 4 kHz shelves with Q 0.707. Mid uses a broad peaking filter with Q 0.8. Type a center frequency from 200 to 4000 Hz into the Mid field or use its 10 Hz stepper. The default is 1000 Hz. Each gain spans ±9 dB in 0.1 dB increments. The yellow predicted curve includes all three controls. Leave Auto preamp enabled to account for boosts.
 
-Click the chevron beside **Personal EQ** to expand the controls below the graph. Choose **Five bands** to edit frequency, gain and Q directly in each row. Collapse the editor to keep only the quick gain sliders. Hover over a band to see its individual response in cyan. The tick below each slider marks 0 dB. Double-click the slider to reset just that gain. **Reset** restores the selected layout’s defaults.
+Click the chevron beside **Personal EQ** to expand the controls below the graph. Choose **Five bands** to edit frequency, gain and Q directly in each row. Collapse the editor to keep only the quick gain sliders. Hover over a band to see its individual response in cyan. The tick below each slider marks 0 dB. Double-click the slider to reset just that gain. **Reset** restores the selected layout’s defaults and clears tilt and contrast. It leaves crossfeed alone.
+
+### Tone & mix
+
+Choose the sliders icon beside **Personal EQ** to open **Tone & mix**. In compact Listen, choose **Show response graph** to see the curves. Simple and Five bands share these adjustments. Each preset and A/B slot remembers its own settings. Applying a new calibration keeps them.
+
+- **Tilt** starts at 0 dB/oct. Try −0.3 for a warmer balance or +0.3 for a brighter one. The range is ±1.5 dB/oct. Ten overlapping octave shelves approximate the slope, which softens near the ends of the audio band.
+- **Pivot** selects where tilt adds 0 dB, from 200 to 4,000 Hz. It starts at 1,000 Hz. Other adjustments can still change the level there.
+- **Contrast** adjusts bass below 250 Hz and treble above 4 kHz together by up to ±6 dB. Positive values bring out both ends. Negative values bring the midrange forward.
+- **Reset tone shape** clears these three settings. **Bypass tone** suspends them along with the selected personal bands. Check Combined EQ to see their effect on the numbered filters.
+
+**Headphone crossfeed** starts off. Try it with a recording that places an instrument entirely in one ear. Feed controls the share of the low-frequency difference sent across (1–30%, initially 15%). Cutoff sets the one-pole low-pass frequency (300–1,500 Hz, initially 700 Hz). Delay adds 0–0.50 ms to that signal, rounded to the nearest sample, initially 0.25 ms. Reset crossfeed also switches it off.
+
+Contour applies the preamp and comparison gain, numbered filters and personal tone, then adds the filtered, delayed difference to one channel and subtracts it from the other. Equal channels stay equal. Stereo peaks can rise, so keep Auto preamp on. The wet signal enters loudness matching and the bypass fade before Inspect and output protection. Solo and matched bypass exclude crossfeed. Fixed matching estimates the power of uncorrelated stereo inputs. The perceived match can vary with the recording.
+
+The graph shows EQ before mixing. Text exports include the EQ and preamp, including any extra headroom, and omit crossfeed. Parametric exports use ordinary shelves for the tone shape. Contour recognizes its comment and matching shelves on reimport to restore the controls once. GraphicEQ samples their combined response.
 
 Choose **Edit curves** in Personal EQ to display the individual bands on the main graph. Each colored letter matches a band in the panel. Click a letter to select it for Frequency Inspect. If two handles overlap, select the band by name first.
 
