@@ -12,13 +12,13 @@ static uint64_t resident(){
 }
 int main(){
     constexpr int n=8192;
-    float samples[2*n],bins[320],xy[512];
+    float samples[2*n],bins[320],xy[2*n];
     AnalyzerReading a{};
     for(double rate:{44100.,48000.}){
         enableSpectrum(1);
         std::fill_n(samples,2*n,0.f);
         spectrum.push(samples,n/2);
-        assert(readSpectrumFrame(bins,320,rate,rate*.499,&a,xy,256));
+        assert(readSpectrumFrame(bins,320,rate,rate*.499,&a,xy,n));
         assert(isnan(a.db) && isnan(a.correlation));
         for(int k:{8,32,171,512,2048,3400}){
             for(int mode=0;mode<5;mode++){
@@ -29,9 +29,9 @@ int main(){
                     samples[2*i+1]=mode==0 ? l:mode==1 ? -l:mode==2 ? .5*cos(t):0;
                 }
                 spectrum.push(samples,n);
-                assert(readSpectrumFrame(bins,320,rate,rate*.499,&a,xy,256));
+                assert(readSpectrumFrame(bins,320,rate,rate*.499,&a,xy,n));
                 assert(!readSpectrum(bins,320,rate,rate*.499));
-                assert(!memcmp(xy,samples+2*n-512,sizeof xy));
+                assert(!memcmp(xy,samples,sizeof xy));
                 if(mode<3){
                     assert(fabs(a.db+6.0206)<.1 && a.hz==k*rate/n);
                     assert(fabs(a.correlation-(mode==0 ? 1:mode==1 ? -1:0))<1e-6);
@@ -63,7 +63,7 @@ int main(){
                 worst=std::max(worst,elapsed);
                 misses+=elapsed>frames/rate;
                 assert(!memcmp(ref,dst,sizeof ref));
-                if(mode==1 && i%18==0)assert(readSpectrumFrame(bins,320,rate,rate*.499,&a,xy,256));
+                if(mode==1 && i%3==0)assert(readSpectrumFrame(bins,320,rate,rate*.499,&a,xy,n));
                 if(i==3000)warm=resident();
             }
             printf("%.0f %s CPU %.2f ms worst %.1f us misses %d RSS delta %lld bytes\n",rate,

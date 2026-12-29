@@ -209,30 +209,36 @@ static void checkCrossfeed(){
 }
 // Verify each vector lane against the ordinary scalar cascade, including
 // channel-specific sections, empty banks and recursive tails.
-static void checkBlindBanks(){
+static void checkStereoBanks(){
     double maxErr=0;
 
     for(int rate:{44100,48000,96000,192000})for(int n:{0,1,20,32,51})for(bool split:{false,true}){
-        Bank ref{}; BlindBank candidate{};
+        Bank ref{}; StereoBank candidate{};
         ref.gain=candidate.gain=.37;
         ref.n=candidate.n=n;
+        ref.split=candidate.split=n/2;
         for(int i=0;i<n;i++){
             auto f=design(i%4,50+i*230, (i%5)-2., i%2 ? 3:0.707,rate,split ? i%3:0);
             ref.f[i]=candidate.f[i]=f;
         }
         for(int i=0;i<16384;++i){
             double l=i<8192 ? .3*sin(.031*i):0,r=i<8192 ? .55*cos(.217*i):0;
-            auto y=candidate.run(l,r);
-            double a=ref.run(l,0),b=ref.run(r,1);
+            simd_double2 eq;
+            auto y=candidate.run(l,r,i%2 ? &eq:nullptr);
+            double el,er;
+            double a=ref.run(l,0,&el),b=ref.run(r,1,&er);
+            const double out[]={a,b},tap[]={el,er};
+            assert(!memcmp(&y,out,sizeof out));
+            if(i%2)assert(!memcmp(&eq,tap,sizeof tap));
             assert(std::isfinite(y.x)&&std::isfinite(y.y));
             maxErr=std::max({maxErr,fabs(a-y.x),fabs(b-y.y)});
         }
     }
     assert(maxErr<1e-10);
-    printf("PASS: stereo ABX banks vs scalar, 655360 frames, max absolute error %.12g.\n",maxErr);
+    printf("PASS: stereo playback and ABX banks bit-identical to scalar, 655360 frames, max absolute error %.12g.\n",maxErr);
 }
 static void checkListening(){
-    checkBlindBanks();
+    checkStereoBanks();
     float x[2048]{},y[2048]{};
     AudioBufferList in{1,{{2,sizeof x,x}}},out{1,{{2,sizeof y,y}}};
     auto block=[&](unsigned n=1024){

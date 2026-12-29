@@ -2,6 +2,11 @@ import SwiftUI
 import AppKit
 private typealias StudioState<T> = SwiftUI.State<T>
 
+// Localize display values only. File formats and DSP inputs stay locale-independent.
+func studioText(_ format:String,_ arguments:CVarArg...) -> String {
+    String(format:format,locale:Locale.current,arguments:arguments)
+}
+
 // Presentation only. Studio preferences live outside working profiles and history.
 struct StudioPalette {
     let dark: Bool
@@ -62,7 +67,7 @@ struct StudioSwitch:ToggleStyle {
                 Capsule().fill(configuration.isOn ? (spectrum ? p.soft:p.hot) : p.soft.opacity(0.68))
                     .frame(width:30,height:18)
                     .overlay(alignment:configuration.isOn ? .trailing:.leading){
-                        Circle().fill(.white).frame(width:14,height:14).padding(2)
+                        Circle().fill(configuration.isOn && p.dark ? p.reverse : Color.white).frame(width:14,height:14).padding(2)
                     }
                 configuration.label.font(.system(size:13,weight:.semibold))
             }.contentShape(Rectangle())
@@ -102,12 +107,12 @@ enum StudioPage:String, CaseIterable, Identifiable {
 }
 
 extension Model {
-    var canEditStudioBand:Bool { !studio || studioPage == .personal || studioPage == .parametric }
-    var studioPreview:Bool { studio && studioPage == .flat }
+    var canEditStudioBand:Bool { studioPage == .personal || studioPage == .parametric }
+    var studioPreview:Bool { studioPage == .flat }
     var preventSave:Bool { audition != nil || studioPreview || (hasFit && pending) }
 
     func showStudio(_ page:StudioPage) {
-        guard studio, !listening, page != studioPage, page != .flat || soloID == nil else { return }
+        guard !listening, page != studioPage, page != .flat || soloID == nil else { return }
         endAudition()
         endInspect()
         cancelEdit()
@@ -119,15 +124,6 @@ extension Model {
         studioPage=page
     }
 
-    func changeEditor(_ hybrid:Bool) {
-        guard !listening, hybrid != studio else {return}
-        endAudition()
-        endInspect()
-        cancelEdit()
-        hoveredTone=nil
-        studioPage = .personal
-        studio=hybrid
-    }
     func studioLayout(_ five:Bool) {
         guard five != profile.toneSettings.usePersonal else {return}
         endInspect()
@@ -149,9 +145,12 @@ extension Model {
 }
 
 struct StudioEditor:View {
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var m:Model
     @Environment(\.colorSchemeContrast) private var contrast
-    @StudioState private var details=false
+    @StudioState private var shortcuts=false
+    @StudioState private var headroom=false
+    @StudioState private var showMix=true
     private struct LoadRequest {
         let item:Profile
         let key:EditKey
@@ -166,6 +165,8 @@ struct StudioEditor:View {
             let compact=h<540 && m.studioPage == .personal
             let wide=w>=1200 && h>=740 && !focusGraph
             let inset:CGFloat=w>=1200 ? 22:14
+            let pathMinimum:CGFloat = m.studioPage == .parametric ? 940:840
+            let showsPath = m.studioPage == .personal ? h>=680 && !focusGraph : h>=pathMinimum
             VStack(spacing:0){
                 top(w).padding(.horizontal,inset).frame(height:compact ? 48:w>=1200 ? 64:54)
                 rule
@@ -181,20 +182,25 @@ struct StudioEditor:View {
                     case .parametric:
                         StudioParametric(m:m,p:p)
                     case .personal:
-                        HStack(spacing:18){
+                        HStack(spacing:wide ? 18:10){
                             personal(w,h,compact,wide)
-                            if wide {StudioSummary(m:m,p:p).frame(width:min(365,w*0.245)).studioPanel(p)}
+                            if !focusGraph || compact {
+                                Group {
+                                    if showMix { StudioMixPanel(m:m,p:p) }
+                                    else if h<800 {
+                                        ScrollView {StudioSummary(m:m,p:p).frame(height:520)}
+                                    } else {StudioSummary(m:m,p:p)}
+                                }.frame(width:min(365,max(272,w*0.272))).studioPanel(p)
+                            }
                         }
                     }
-                    if (m.studioPage == .personal ? h>=680 && !focusGraph : h>=840) {StudioPath(m:m,p:p,wide:wide && h>=800).studioPanel(p)}
+                    if showsPath {StudioPath(m:m,p:p,wide:wide && h>=800).studioPanel(p)}
                 }.padding(.horizontal,inset).padding(.vertical,compact ? 6:wide ? 16:12).background(p.window)
-                footer(w,compact).padding(.horizontal,inset).frame(height:32)
+                footer(compact,showsPath).padding(.horizontal,inset).frame(height:32)
             }
             .lineLimit(1).font(.system(size:13)).foregroundStyle(p.ink)
             .background(p.panel).tint(p.accent)
-            .onChange(of:m.studioPage){_,_ in details=false;focusGraph=false}
-            .onChange(of:wide){_,now in if now {details=false}}
-            .popover(isPresented:$details){if !wide {StudioSummary(m:m,p:p).frame(width:340,height:535).background(p.panel)}}
+            .onChange(of:m.studioPage){_,_ in focusGraph=false}
             .confirmationDialog("Replace the working tuning in "+m.slotName+"?",isPresented:Binding(get:{replacing != nil},set:{if !$0 {replacing=nil}}),titleVisibility:.visible,presenting:replacing){request in
                 Button("Load "+request.item.name,role:.destructive){
                     guard m.key(m.usingB)==request.key, m.state==request.state,
@@ -212,14 +218,14 @@ struct StudioEditor:View {
     @ViewBuilder private var notices:some View {
         if let failure=m.failure {
             HStack{
-                Text(failure.summary).foregroundStyle(p.accent);Spacer()
+                Text(failure.summary).foregroundStyle(p.accent).lineLimit(nil);Spacer()
                 Button("Restart Audio"){m.restartAudio(failure.id)}
                 Button("Keep Audio Off"){if m.failure?.id==failure.id {m.stopLive()}}
             }.padding(8)
         }
         ForEach([m.libraryStore,m.assignmentStore],id:\.key){store in
             if let notice=store.notice {
-                HStack{Text(notice);Spacer();Button("Preset Recovery…"){store.exportOriginal()}}.padding(8)
+                HStack{Text(notice).lineLimit(nil);Spacer();Button("Preset Recovery…"){store.exportOriginal()}}.padding(8)
             }
         }
     }
@@ -285,12 +291,7 @@ struct StudioEditor:View {
                 Text("Blind test").foregroundStyle(p.accent)
             }.disabled(m.audition != nil || m.studioPreview)
                 .help(m.studioPreview ? "Apply or leave Auto Flat before comparing":"Open Listening Lab")
-            Button {m.toggleBypass()} label:{
-                HStack(spacing:6){
-                    if long {Image(systemName:"shuffle")}
-                    Text(m.bypassed ? "Return to "+m.slotName:"Matched bypass")
-                }
-            }.buttonStyle(StudioKey(p:p,active:m.bypassed)).disabled(m.audition != nil)
+            MatchedBypassButton(m:m,p:p,long:long)
             Toggle("Live EQ",isOn:Binding(get:{m.live},set:{if m.live != $0 {m.toggle()}})).toggleStyle(StudioSwitch(p:p))
             HStack(spacing:0){
                 ForEach([false,true],id:\.self){dark in
@@ -330,15 +331,41 @@ struct StudioEditor:View {
         let t=m.profile.toneSettings
         return GeometryReader { area in
             VStack(spacing:0){
-                HStack(spacing:9){
-                    Text("Personal EQ").font(.system(size:wide ? 21:18,weight:.bold)).tracking(-0.6)
-                    if !compact {
+                HStack(spacing:w<920 ? 3:9){
+                    if compact {
+                        Menu {
+                            ForEach(StudioPage.allCases) { page in
+                                Button {m.showStudio(page)} label:{
+                                    Label(page.rawValue,systemImage:page.icon)
+                                }
+                                .disabled(page == .flat && m.soloID != nil)
+                            }
+                        } label:{
+                            HStack(spacing:6) {
+                                Label(m.studioPage.rawValue,systemImage:m.studioPage.icon)
+                                Image(systemName:"chevron.down").font(.caption.bold())
+                            }.font(.headline).padding(.horizontal,8).frame(height:27)
+                                .background(p.inset,in:RoundedRectangle(cornerRadius:7))
+                        }
+                        .menuIndicator(.hidden).fixedSize().accessibilityLabel("Switch workspace")
+                        .accessibilityValue(m.studioPage.rawValue)
+                        .help("Switch workspace")
+                    } else {
+                        Text("Personal EQ").font(.system(size:wide ? 21:18,weight:.bold)).tracking(-0.6)
+                    }
+                    if wide {
                         p.line.frame(width:1,height:20)
                         Circle().fill(p.hot).frame(width:7,height:7)
                         Text(m.bypassed || t.bypass || m.soloID != nil ? "Tone inactive":"Tone response").foregroundStyle(p.soft)
                     }
                     Spacer(minLength:2)
                     if !compact {
+                        Button("Predicted"){m.personalPrediction.toggle()}
+                            .buttonStyle(StudioKey(p:p,active:m.personalPrediction,small:true))
+                            .foregroundStyle(p.measuredBlue)
+                            .disabled(m.prediction.isEmpty)
+                            .help("Blue shows the measured response plus both EQ stages. Orange shows personal tone.")
+                            .accessibilityValue(m.personalPrediction ? "On":"Off")
                         Toggle("Spectrum",isOn:$m.showSpectrum).toggleStyle(StudioSwitch(p:p,spectrum:true))
                             .help(m.live ? "Show the measured spectrum":"The spectrum appears during Live EQ")
                         p.line.frame(width:1,height:20)
@@ -348,16 +375,13 @@ struct StudioEditor:View {
                     Button {m.travel(redo:true)} label:{Image(systemName:"arrow.uturn.forward")}
                         .disabled(m.history.future.isEmpty).help("Redo (⇧⌘Z)").accessibilityLabel("Redo")
                     Button("Zero gains"){m.zeroStudioGains()}.disabled(m.soloID != nil)
-                    if !wide {
-                        Button {details=true} label:{Image(systemName:"sidebar.right")}
-                            .help("Audio inspector").accessibilityLabel("Audio inspector")
-                    }
                     Button {
                         if compact {NSApp.keyWindow?.setContentSize(NSSize(width:w,height:870))}
                         else {focusGraph.toggle()}
-                    } label:{Image(systemName:focusGraph ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right")}
-                        .accessibilityLabel(focusGraph ? "Restore controls":"Expand graph")
-                }.buttonStyle(StudioKey(p:p,flat:true,small:true)).padding(.horizontal,14).frame(height:compact ? 38:wide ? 55:46)
+                    } label:{Image(systemName:focusGraph && !compact ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right")}
+                        .accessibilityLabel(focusGraph && !compact ? "Restore controls":"Expand graph")
+                        .help(focusGraph && !compact ? "Restore dials and inspector":"Expand graph")
+                }.buttonStyle(StudioKey(p:p,flat:true,small:true)).padding(.horizontal,w<920 ? 8:14).frame(height:compact ? 38:wide ? 55:46)
                 if !compact {StudioGraph(m:m,p:p)}
                 if !focusGraph || compact {
                     rule
@@ -372,12 +396,11 @@ struct StudioEditor:View {
                                 .accessibilityAddTraits(t.usePersonal==five ? .isSelected:[])
                         }
                         Spacer()
-                        if !compact && w>=900 {
-                            Text("Shift for fine gain  ·  Hold I to inspect").font(.caption).foregroundStyle(p.soft)
-                        }
-                        Spacer()
-                        Button {m.openToneShape()} label:{Label("Tone & mix",systemImage:"slider.horizontal.3")}
-                            .popover(isPresented:Binding(get:{m.showingToneShape && !m.showPath},set:{if !m.showPath {m.showingToneShape=$0}})){AdvancedControls(m:m,session:m.toneSession,studio:p)}
+                        StudioSectionHelp(title:"Personal EQ",text:"Drag to adjust gain. Hold Shift for fine steps. In Five bands, Option-drag a point to adjust Q. Double-click a dial to reset its gain. Hold I to inspect the selected band.",p:p)
+                        Button(showMix ? "Audio inspector →":"Tone & mix →") {
+                            m.cancelEdit()
+                            showMix.toggle()
+                        }.accessibilityValue(showMix ? "Tone and mix visible":"Audio inspector visible")
                         Button(t.bypass ? "Enable tone":"Bypass tone"){m.profile.toneSettings.bypass.toggle()}
                             .buttonStyle(StudioKey(p:p,active:t.bypass,small:true))
                     }.padding(.horizontal,14).frame(height:40).buttonStyle(StudioKey(p:p,small:true)).disabled(m.soloID != nil)
@@ -385,26 +408,66 @@ struct StudioEditor:View {
             }.frame(width:area.size.width,height:area.size.height)
         }.studioPanel(p)
     }
-    private func footer(_ w:CGFloat,_ compact:Bool)->some View {
+    private func footer(_ compact:Bool,_ showsPath:Bool)->some View {
         HStack(spacing:10){
             if compact {
-                Button {m.showStudio(.devices)} label:{Label(m.device,systemImage:"hifispeaker").truncationMode(.middle)}
-                Button {m.openLibrary()} label:{Label("Headphones",systemImage:"headphones")}
-            } else {
-                Text("04.3   /   HYBRID STUDIO").font(.system(size:10,weight:.bold,design:.monospaced)).tracking(0.7)
+                Button {m.showStudio(.devices)} label:{Image(systemName:"hifispeaker")}
+                    .accessibilityLabel("Devices").accessibilityValue(m.device).help(m.device)
+                Button {m.openLibrary()} label:{Image(systemName:"headphones")}
+                    .accessibilityLabel("Headphones").help("Headphones")
             }
-            Text(compact && m.liveStatus.hasPrefix("Live EQ off · No automatic") ? "EQ off · No preset assigned":m.liveStatus).help(m.liveStatus).foregroundStyle(m.live ? p.signal:p.soft)
-            if m.excess>0.05 && !m.bypassed {Text("Predicted clip risk").help("Estimated from EQ gain and preamp at full-scale input. This is not a measured peak.").foregroundStyle(p.accent)}
+            if !showsPath {
+                Button {m.studioProbe.stop();m.showPath=true} label:{
+                    if compact {Image(systemName:"scope")}
+                    else {Label("Signal path",systemImage:"scope")}
+                }
+                .fixedSize()
+                .help("Inspect the signal path and stage levels")
+                .accessibilityLabel("Signal path inspector")
+            }
+            Text(m.liveStatus.hasPrefix("Live EQ off · No automatic") ? "Live EQ off · No preset assigned":m.liveStatus)
+                .lineLimit(1).help(m.liveStatus).accessibilityLabel(m.liveStatus)
+                .foregroundStyle(m.live ? p.signal:p.soft)
+            if m.excess>0.05 && !m.bypassed {
+                Button(studioText("Clip risk +%.1f dB",m.excess)){headroom=true}
+                    .help("Estimated risk at full scale. Review automatic preamp.").foregroundStyle(p.accent)
+                    .popover(isPresented:$headroom) {
+                        VStack(alignment:.leading,spacing:12){
+                            Text("Predicted clip risk").font(.headline)
+                            Text(studioText("Preamp %+.1f → %+.1f dB",m.preamp,m.recommendedTrim))
+                            Text("Auto follows EQ changes. Undo restores manual gain.").font(.caption).foregroundStyle(p.soft)
+                            HStack {
+                                Button("Cancel"){headroom=false}.keyboardShortcut(.cancelAction)
+                                Button("Use Auto"){m.studioHeadroom();headroom=false}
+                                    .disabled(m.soloID != nil || m.audition != nil || m.studioPreview || m.profile.auto)
+                            }
+                        }.padding().foregroundStyle(p.ink).background(p.panel)
+                    }
+            }
             Spacer()
             Toggle("Match A/B",isOn:$m.matchAB).toggleStyle(StudioSwitch(p:p)).disabled(m.soloID != nil)
+            Button {openWindow(id:"analyzer")} label:{
+                if compact {Image(systemName:"chart.bar.xaxis")}
+                else {Label("Analyzer",systemImage:"chart.bar.xaxis")}
+            }
+            .fixedSize().accessibilityLabel("Audio Analyzer")
+            .help("Open Audio Analyzer (⌘2)").disabled(m.listening)
+            Button {shortcuts.toggle()} label:{Image(systemName:"keyboard")}
+                .keyboardShortcut("?",modifiers:[]).help("Shortcuts (?)").accessibilityLabel("Shortcuts")
+                .popover(isPresented:$shortcuts) {
+                    VStack(alignment:.leading,spacing:10){
+                        Text("Shortcuts").font(.headline)
+                        ForEach(["⌘2    Audio Analyzer","Hold O    Original while Matched bypass is focused","Hold I    Inspect frequency","Shift-drag    Fine gain · lock frequency","Option-drag    Adjust Q","Space / Esc    Stop generator","Control-click    Add bell","Shift-click    Select range","⌘-click    Toggle row","⌘Z / ⇧⌘Z    Undo / redo","Esc    Cancel or stop"],id:\.self){Text($0)}
+                        Button("Done"){shortcuts=false}.keyboardShortcut(.cancelAction)
+                    }.padding().foregroundStyle(p.ink).background(p.panel)
+                }
             Button {m.showHistory=true} label:{Label("History",systemImage:"clock.arrow.circlepath")}.disabled(m.studioPreview)
-            Button {m.changeEditor(false)} label:{Label("Classic",systemImage:"rectangle.split.2x1")}
         }.font(.caption).foregroundStyle(p.soft).buttonStyle(StudioKey(p:p,flat:true,small:true))
     }
 }
 
-func rateLabel(_ m:Model)->String {
-    m.deviceUID.isEmpty ? "No output":String(format:"%g kHz",m.rate/1000)
+@MainActor func rateLabel(_ m:Model)->String {
+    m.deviceUID.isEmpty ? "No output":studioText("%g kHz",m.rate/1000)
 }
 
 private struct StudioSummary:View {
@@ -459,8 +522,7 @@ private struct StudioSummary:View {
 // Popovers are separate presentation roots. Set the surface and text together.
 extension View {
     @ViewBuilder func studioSheet(_ m:Model) -> some View {
-        if m.studio {self.studioPopup(StudioPalette(dark:m.studioDark))}
-        else {self}
+        self.studioPopup(StudioPalette(dark:m.studioDark))
     }
     func studioPopup(_ p:StudioPalette) -> some View {
         self.lineLimit(nil).foregroundStyle(p.ink).background(p.panel)
@@ -500,6 +562,120 @@ struct StudioTrack:ViewModifier {
                     .frame(width:max(0,box.size.width-20)*min(1,max(0,amount)),height:5)
                     .frame(maxHeight:.infinity,alignment:.leading)
             }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
+// Keep the native button for keyboard and accessibility activation. The
+// pointer overlay owns the entire click so release cannot toggle a second time.
+struct MatchedBypassButton:View {
+    @ObservedObject var m:Model
+    var p:StudioPalette?
+    var long=false
+    @FocusState private var focused:Bool
+    @StudioState private var keyToken:UUID?
+    private var title:String {
+        if m.bypassHold != nil {return "Original"}
+        if !m.bypassed {return "Matched bypass"}
+        return m.audition != nil ? "Return to preset":"Return to "+m.slotName
+    }
+
+    private func releaseKey() {
+        if let token=keyToken {m.endOriginal(token);keyToken=nil}
+    }
+    private var button:some View {
+        Button {m.toggleBypass()} label:{
+            HStack(spacing:6) {
+                if long {Image(systemName:"shuffle")}
+                // Reserve a constant hit target across changes in the label.
+                ZStack {
+                    Text("Matched bypass").hidden().accessibilityHidden(true)
+                    Text(title)
+                }
+            }
+        }
+    }
+    var body:some View {
+        Group {
+            if let p {button.buttonStyle(StudioKey(p:p,active:m.bypassed))}
+            else {button.foregroundStyle(m.bypassed ? Color.orange:Color.primary).fixedSize()}
+        }
+        .overlay {BypassPointer(m:m).allowsHitTesting(m.studioHold == nil)}
+        .disabled(m.studioHold != nil || m.listening)
+        .focusable()
+        .focused($focused)
+        .onKeyPress("o",phases:[.down,.repeat,.up]) {key in
+            if key.phase == .down {
+                guard key.modifiers.isEmpty else {return .ignored}
+                if keyToken==nil {keyToken=m.beginOriginal()}
+            } else if key.phase == .up, let token=keyToken {
+                m.endOriginal(token)
+                keyToken=nil
+            }
+            return .handled
+        }
+        .onChange(of:m.audition?.candidate.headphoneID,initial:true) {
+            if m.audition != nil && m.studioHold == nil {focused=true}
+        }
+        .onChange(of:focused) {if !focused {releaseKey()}}
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResignKeyNotification)) {_ in releaseKey()}
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.willResignActiveNotification)) {_ in releaseKey()}
+        .onReceive(NotificationCenter.default.publisher(for:NSMenu.didBeginTrackingNotification)) {_ in releaseKey()}
+        .onDisappear {releaseKey()}
+        .accessibilityLabel("Matched bypass")
+        .accessibilityValue(m.bypassHold != nil ? "Temporary":m.bypassed ? "On":"Off")
+        .accessibilityHint("Activate to toggle. Hold O to hear the original while Live EQ is on.")
+        .help("Click to toggle matched bypass (⇧⌘B). Hold here or hold O while focused to compare. Release to return.")
+    }
+}
+
+// Use event timestamps, independent of UI refresh rate. Mouse-up belongs
+// to this view even after a drag leaves its bounds.
+private struct BypassPointer:NSViewRepresentable {
+    let m:Model
+    func makeNSView(context:Context)->Surface {Surface()}
+    func updateNSView(_ view:Surface,context:Context) {view.model=m}
+    static func dismantleNSView(_ view:Surface,coordinator:()) {view.cancel()}
+
+    final class Surface:NSView {
+        weak var model:Model?
+        private var press:(start:TimeInterval,token:UUID?,bypassed:Bool,live:Bool)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            cancel()
+            let center=NotificationCenter.default
+            center.removeObserver(self)
+            guard let window else {return}
+            for name in [NSWindow.didResignKeyNotification,NSWindow.willCloseNotification,NSWindow.willBeginSheetNotification] {
+                center.addObserver(self,selector:#selector(interrupted(_:)),name:name,object:window)
+            }
+            for name in [NSApplication.willResignActiveNotification,NSMenu.didBeginTrackingNotification] {
+                center.addObserver(self,selector:#selector(interrupted(_:)),name:name,object:nil)
+            }
+        }
+        @objc private func interrupted(_ note:Notification) {cancel()}
+        func cancel() {
+            if let token=press?.token {model?.endOriginal(token)}
+            press=nil
+        }
+        override func acceptsFirstMouse(for event:NSEvent?)->Bool {true}
+        override func mouseDown(with event:NSEvent) {
+            guard let m=model,press==nil,m.bypassHold==nil,!m.listening else {return}
+            let prior=m.bypassed
+            press=(event.timestamp,m.beginOriginal(),prior,m.live)
+        }
+        override func mouseDragged(with event:NSEvent) {
+            if !bounds.contains(convert(event.locationInWindow,from:nil)) {cancel()}
+        }
+        override func mouseUp(with event:NSEvent) {
+            guard let m=model,let start=press else {return}
+            press=nil
+            let click=event.timestamp-start.start<0.30 && bounds.contains(convert(event.locationInWindow,from:nil))
+            if let token=start.token {
+                m.endOriginal(token,latch:click)
+            } else if click, start.bypassed==m.bypassed, start.live==m.live {
+                m.toggleBypass()
+            }
         }
     }
 }

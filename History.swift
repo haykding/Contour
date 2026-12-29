@@ -99,9 +99,6 @@ extension Model {
             toneSession = UUID()
             showingToneShape = false
         }
-        sliderInUse?.abort()
-        sliderInUse = nil
-        curveSurface?.gesture = nil
         scrollingField?.cancelWheel()
         dragging = nil
         dragAxis = nil
@@ -110,7 +107,7 @@ extension Model {
         restoreEdit(edit.before)
     }
     func travel(redo: Bool) {
-        guard blind==nil, recording, !calibrating, audition == nil else { return }
+        guard !parametricLocked,blind==nil, recording, !calibrating, audition == nil else { return }
         if transaction != nil || scrollingField != nil { cancelEdit(); return }
         reconcileHistory()
         if redo {

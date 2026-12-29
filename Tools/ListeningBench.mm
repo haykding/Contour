@@ -1,5 +1,5 @@
 // Built by check-listening.sh with the same flags against each checkout.
-// Only --trace and --paced query scheduler counters. All I/O is post-run.
+// Trace and matrix modes query scheduler counters. No I/O in measured loops.
 #include "Audio.mm"
 #include <chrono>
 #include <cassert>
@@ -7,13 +7,17 @@
 #include <thread>
 #include "ListeningTrace.h"
 int main(int argc,char **argv){
-    const bool paced=argc==2 && !strcmp(argv[1],"--paced");
-    const bool trace=paced || (argc==2 && !strcmp(argv[1],"--trace"));
+    const bool original=argc==2 && !strcmp(argv[1],"--matrix-original");
+    const bool continuous=argc==2 && !strcmp(argv[1],"--continuous64");
+    const bool matrix=continuous || original || (argc==2 && !strcmp(argv[1],"--matrix"));
+    const bool paced=(matrix && !continuous) || (argc==2 && !strcmp(argv[1],"--paced"));
+    const bool trace=continuous || paced || (argc==2 && !strcmp(argv[1],"--trace"));
     if(argc!=1 && !trace)return 2;
     using Clock=std::chrono::steady_clock;
     for(int rate:{44100,48000,96000})for(int n:{20,32}){
-        if(trace && (rate!=96000 || n!=32))continue;
-        const int count=paced ? 6000:trace ? 36000:12000;
+        if(matrix)printf("case %d %d\n",rate,n);
+        if(!matrix && trace && (rate!=96000 || n!=32))continue;
+        const int count=continuous ? 10000:matrix ? 1200:paced ? 6000:trace ? 36000:12000;
         std::vector<Trace> rows(trace ? count:0);
         match.prepare(rate);
         limiter.prepare(rate,-.5,true); limiting=true;
@@ -37,14 +41,15 @@ int main(int argc,char **argv){
         int skipped=0;
         for(int i=-120;i<count;i++){
 #ifdef BLIND
-            const int interval=paced ? 16:8;
+            const int interval=(paced || continuous) ? 16:8;
             if(i>=-120+interval && i%interval==0){
                 assert(settledBlind()==token);
                 token=selectBlind((i/interval)%2);
             }
 #endif
-            unsigned frames=paced ? 64u:64u<<((i+120)%3);
+            unsigned frames=(paced || continuous) ? 64u:64u<<((i+120)%3);
             in.mBuffers[0].mDataByteSize=out.mBuffers[0].mDataByteSize=frames*8;
+            Clock::time_point woke;
             if(paced){
                 target+=period;
                 auto now=Clock::now();
@@ -53,7 +58,12 @@ int main(int argc,char **argv){
                     target+=period*lost;
                     if(i>=0)skipped+=lost;
                 }
+                // Long sleeps can be coalesced. Progressively shorten the
+                // interval without spinning or moving the render target.
+                std::this_thread::sleep_until(target-period/(original ? 4:3));
+                if(!original)std::this_thread::sleep_until(target-period/10);
                 std::this_thread::sleep_until(target);
+                woke=Clock::now();
             }
             bool fading=false;
 #ifdef BLIND
@@ -62,7 +72,12 @@ int main(int argc,char **argv){
             auto before=trace ? events():task_events_info_data_t{};
             auto t=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
             auto start=Clock::now();
+#ifdef CONTOUR_EMPTY_CONTROL
+            // Same sleep and measurement calls, no filter processing.
+            dst[0]=src[0];
+#else
             render(0,nullptr,&in,nullptr,&out,nullptr,nullptr);
+#endif
             auto end=Clock::now();
             auto spent=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-t;
             if(i<0)continue;
@@ -71,7 +86,8 @@ int main(int argc,char **argv){
                 auto after=events();
                 const double startLag=paced ? std::chrono::duration<double,std::micro>(start-target).count():0;
                 rows[i]={elapsed*1e6,spent*.001,after.csw-before.csw,after.faults-before.faults,
-                         after.pageins-before.pageins,frames,fading,startLag};
+                         after.pageins-before.pageins,frames,fading,startLag,
+                         paced ? std::chrono::duration<double,std::micro>(woke-target).count():0};
             }
             times[i]=elapsed*rate/frames;
             cpu[i]=spent*1e-9*rate/frames;

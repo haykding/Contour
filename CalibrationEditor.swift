@@ -24,6 +24,15 @@ private struct PlotArea {
                db:min(20,max(-30,((axis.gain((p.y-12)/(height-39)))*10).rounded()/10)))
     }
 }
+/// Display preference only. It never enters Correction, FitPlan or the saved filter bank.
+struct StudioTolerance {
+    var visible=true
+    var bass=2.0, middle=1.0, treble=3.0
+    func halfWidth(_ hz:Double)->Double {
+        hz<200 ? bass : hz<=2000 ? middle : treble
+    }
+}
+
 struct CalibrationPlot:View {
     let sources:[SourceCurve]
     let visible:Set<String>
@@ -37,6 +46,14 @@ struct CalibrationPlot:View {
     let checkpoint:()->Void
     var studio:StudioPalette?
     var traceMode=0
+    var tolerance:StudioTolerance?
+    var evaluated:ClosedRange<Double>?
+    private func allowance(_ i:Int)->Double? {
+        let hz=CalibrationGrid.hz[i]
+        guard let tolerance,tolerance.visible,evaluated?.contains(hz)==true,
+              imported==nil || imported?.levels[i] != nil else {return nil}
+        return tolerance.halfWidth(hz)
+    }
     @CalibrationState<DBAxis?> private var lockedAxis=nil
     // Fit all comparison layers together to preserve the baseline between views.
     var responseAxis:DBAxis {
@@ -46,7 +63,10 @@ struct CalibrationPlot:View {
         func include(_ v:Double?) {
             if let v,v.isFinite {lo=min(lo,v);hi=max(hi,v)}
         }
-        target.forEach {include($0)}
+        for (i,db) in target.enumerated() {
+            let span=allowance(i) ?? 0
+            include(db+span);include(db-span)
+        }
         if let imported {imported.levels.forEach(include)}
         else {
             for (i,s) in sources.enumerated() where i==0 || visible.contains(s.id) {
@@ -74,6 +94,25 @@ struct CalibrationPlot:View {
                 }
                 func label(_ text:String,_ x:Double,_ y:Double) {
                     ctx.draw(Text(text).font(.system(size:10)).foregroundColor(studio?.soft ?? .secondary),at:CGPoint(x:x,y:y))
+                }
+                if let studio,tolerance?.visible==true {
+                    // Separate runs keep gaps in coverage unshaded.
+                    var upper=Path(),lower=[CGPoint]()
+                    func finishRun() {
+                        guard !lower.isEmpty else {return}
+                        for point in lower.reversed() {upper.addLine(to:point)}
+                        upper.closeSubpath()
+                        ctx.fill(upper,with:.color(studio.signal.opacity(0.14)))
+                        upper=Path();lower.removeAll(keepingCapacity:true)
+                    }
+                    for i in hz.indices {
+                        guard let delta=allowance(i) else {finishRun();continue}
+                        let x=area.x(hz[i])
+                        let top=CGPoint(x:x,y:area.y(target[i]+delta))
+                        if lower.isEmpty {upper.move(to:top)} else {upper.addLine(to:top)}
+                        lower.append(CGPoint(x:x,y:area.y(target[i]-delta)))
+                    }
+                    finishRun()
                 }
                 for d in area.axis.ticks {
                     let d=d*area.axis.step
@@ -147,6 +186,11 @@ struct CalibrationPlot:View {
                         }
                     }
                     if studio != nil && size.width<690 {info=String(format:"%.0f Hz   Target %+.1f dB",hz[i],target[i]);if let preview,preview.predicted.indices.contains(i),imported==nil || imported?.levels[i] != nil {info+=String(format:"   Fit %+.1f dB",preview.predicted[i])}}
+                    if let span=allowance(i), let preview, preview.predicted.indices.contains(i),traceMode != 1 {
+                        let delta=preview.predicted[i]-target[i]
+                        let result=abs(delta)<=span ? "Within":"Outside"
+                        info=studioText("%.0f Hz   Fit − target %+.1f dB",hz[i],delta)+"   "+result+studioText(" ±%.1f dB",span)
+                    }
                     if let db=overlay?.levels[i] {info+=String(format:"   File %+.1f dB",db)}
                     ctx.draw(Text(info).font(.system(size:11,weight:.medium)).foregroundColor(studio?.ink ?? .white),at:CGPoint(x:size.width/2,y:12))
                 }
@@ -202,6 +246,7 @@ struct CalibrationEditor:View {
     let slot:Bool
     let owner:EditKey
     var studio:StudioPalette?
+    @CalibrationState var tolerance=StudioTolerance()
     @CalibrationState<Int> var mode=0
     @CalibrationState<Bool> var expanded=false
     @CalibrationState<Correction> var config:Correction
@@ -278,32 +323,6 @@ struct CalibrationEditor:View {
             }
         }
         page = .design
-    }
-    private var header:some View {
-        HStack {
-            VStack(alignment:.leading,spacing:3) {
-                Text(prefs.imported.map{"Auto Flat · "+$0.name} ?? "Auto Flat").lineLimit(1).font(.title2.bold())
-                Text(sources[0].entry.model+" · "+sources[0].entry.source+" · "+sources[0].info.rig).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer()
-            Picker("Target",selection:Binding(get:{config.target},set:setTarget)){
-                ForEach(TargetCurve.allCases,id:\.self){t in Text(t == .harman ? "Fixture reference":t.rawValue).tag(t)}
-            }.frame(width:205).disabled(prefs.imported != nil)
-            Button(config.limitsText){limits=true}.popover(isPresented:$limits){CorrectionLimits(draft:$config){limits=false}}
-        }
-    }
-    private var metrics:some View {
-        HStack(spacing:15){
-            Text("● Measured").foregroundStyle(.white)
-            Text("● Target").foregroundStyle(GraphCurve.target.color)
-            Text("● Predicted").foregroundStyle(.yellow)
-            if !prefs.consensus.isEmpty {Text("┄ Consensus").foregroundStyle(.blue)}
-            Spacer()
-            if let p=active,let s=p.stats.first {
-                Text(String(format:"%.2f → %.2f dB RMS",s.before,s.after)).monospacedDigit()
-                Text("\(p.profile.bands.count) / \(prefs.budget) bands").foregroundStyle(studio?.signal ?? mint)
-            } else {Text(pending ? "Fitting…":"No samples in range").foregroundStyle(.secondary)}
-        }.font(.callout)
     }
     func resetStudioFit(){
         removeComparison()
@@ -555,59 +574,8 @@ struct CalibrationEditor:View {
             }
         }
     }
-    private var footer:some View {
-        HStack {
-            Text("Apply replaces numbered filters and keeps personal tone.").foregroundStyle(.secondary).font(.callout)
-            Spacer()
-            Button("Cancel"){model.calibrating=false}.keyboardShortcut(.cancelAction)
-            Button(overlay==nil ? "Apply fit":"Apply bundled fit"){
-                guard let p=active,!p.stats.isEmpty else {return}
-                guard original==model.profile,model.rate==rate,model.usingB==slot else {
-                    model.calibrating=false;model.message="The active tuning changed. Reopen Calibrate to preview it.";return
-                }
-                model.edit("Apply calibration") {
-                    model.previous=original;save("beforeFlat",original)
-                    model.draft=config
-                    model.applyCorrection(newSession:true,preview:p.profile)
-                }
-                model.calibrating=false
-            }.buttonStyle(.borderedProminent).disabled(active?.stats.isEmpty != false || pendingFile != nil)
-        }
-    }
-    private var classic:some View {
-        VStack(alignment:.leading,spacing:12) {
-            if sources.isEmpty {
-                Text("No calibration reference for this preset.")
-                Button("Close"){model.calibrating=false}
-            } else {
-                header
-                CalibrationPlot(sources:sources,visible:visible,overlay:page == .sources ? comparison:nil,imported:prefs.imported,target:target,preview:active,design:page == .design,
-                                points:points,selected:$selected,checkpoint:checkpoint).frame(height:210)
-                metrics
-                Picker("Calibration",selection:Binding(get:{page},set:{p in
-                    if p == .design {if prefs.imported==nil {design()}} else {page=p}
-                })){
-                    ForEach(CalPage.allCases.filter{prefs.imported==nil || $0 != .design},id:\.self){p in Text(p.rawValue).tag(p)}
-                }.labelsHidden().pickerStyle(.segmented)
-                ScrollView {
-                    Group {
-                        switch page {
-                        case .sources:sourcePanel
-                        case .fit:controls
-                        case .design:designer
-                        case .report:report
-                        }
-                    }.frame(maxWidth:.infinity,alignment:.leading).padding(10)
-                }.frame(height:210).background(panel,in:RoundedRectangle(cornerRadius:10))
-                footer
-            }
-        }.padding(18).frame(width:804).background(Color(white:0.085)).preferredColorScheme(.dark).tint(mint)
-    }
     var body:some View {
-        Group {
-            if let studio {studioContent(studio)}
-            else {classic}
-        }
+        studioContent(studio ?? StudioPalette(dark:model.studioDark))
         .fileImporter(isPresented:$choosingFile,allowedContentTypes:[.plainText,.commaSeparatedText,.tabSeparatedText]) { result in
             do {pendingFile=try result.get()} catch {fileError=error.localizedDescription}
         }
@@ -632,10 +600,13 @@ struct CalibrationEditor:View {
             pending=true
             do {try await Task.sleep(for:.milliseconds(170))} catch {return}
             let draft=config,list=sources,id=original.headphoneID,tone=original.toneSettings,sr=rate
-            let fit=await Task.detached(priority:.userInitiated){
-                CalibrationPreview(config:draft,sources:list,id:id,rate:sr,tone:tone)
-            }.value
-            guard !Task.isCancelled,config==draft else {return}
+            let job=Task.detached(priority:.userInitiated){
+                try CalibrationPreview.preview(config:draft,sources:list,id:id,rate:sr,tone:tone)
+            }
+            let outcome=await withTaskCancellationHandler {
+                await job.result
+            } onCancel: { job.cancel() }
+            guard !Task.isCancelled,config==draft,case .success(let fit)=outcome else {return}
             result=fit;pending=false
         }
     }

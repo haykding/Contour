@@ -1,7 +1,9 @@
-Contour 1.10.0 for Apple silicon • macOS 14.4 or later
+Contour 1.11.0 Studio Edition for Apple silicon • macOS 14.4 or later
 
-Pause playback and quit any other Contour copy. Drag Contour 1.10.0 to Applications, eject this disk and open Contour 1.10.0 there. Keep your stable app and presets.
+Pause playback and quit any other Contour copy. Drag Contour 1.11.0 to Applications, eject this disk and open Contour 1.11.0 there. Keep your stable app and presets.
 
 This preview is ad hoc signed and has no Apple notarization. Only if you trust the GitHub download and macOS cannot verify the developer, click Done and look for Open Anyway in System Settings → Privacy & Security. Stop if macOS reports malware or damage.
 
-Choose your headphones and preview a preset. Enable Live EQ and allow system audio access. Start at a comfortable listening level. Use one copy at a time. To switch back, turn off Live EQ and quit Contour 1.10.0 first.
+Choose your headphones and preview a preset. Enable Live EQ and allow system audio access. Start at a comfortable listening level. Use one copy at a time. To switch back, turn off Live EQ and quit Contour 1.11.0 first.
+
+Upgrading from 1.10.0? Both previews use the same settings. Back up tunings before upgrading. Studio is now the only editor.

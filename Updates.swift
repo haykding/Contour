@@ -45,8 +45,8 @@ struct UpdateControls: View {
         if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
             Button("Check for Updates…") { updates.check() }.disabled(!updates.canCheck)
             Menu("Software Update") {
-                Toggle("Check Automatically", isOn: Binding(get: { updates.scheduled }, set: updates.schedule))
-                Toggle("Download and Install on Quit", isOn: Binding(get: { updates.downloads }, set: updates.download))
+                Toggle("Check Automatically", isOn: Binding(get: { updates.scheduled }, set:{updates.schedule($0)}))
+                Toggle("Download and Install on Quit", isOn: Binding(get: { updates.downloads }, set:{updates.download($0)}))
                     .disabled(!updates.scheduled)
                 Text("Last check: " + (updates.lastCheck?.formatted() ?? "Never"))
                 if model.live { Text("Turn off Live EQ before restarting.") }

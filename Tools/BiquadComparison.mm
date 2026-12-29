@@ -81,7 +81,10 @@ struct Error {
 };
 static void reset(const Bank& bank,int rate,bool vdsp){
     assert(!fade && !tunings.ready());
-    current=bank;
+    current={};
+    current.n=current.split=bank.n;
+    current.gain=bank.gain;
+    std::copy_n(bank.f,bank.n,current.f);
     if(vdsp)apple.prepare(bank);
     match.prepare(rate);match.reset(pow(10.,-.6),true);
     limiter.prepare(rate,-.5);clips=0;minimumGain=1;

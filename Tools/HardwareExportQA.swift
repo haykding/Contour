@@ -47,13 +47,16 @@ private func verifyRenders() throws {
         }
     }
     print("Reference passed. Pairwise tolerance",tolerance,"dB")
-    print("rate center gain Q impulse/digital digital/graph impulse/graph analog-departure export-worst (absolute dB@Hz)")
+    print("rate center gain Q impulse/digital digital/graph impulse/graph analog-departure direct-rounding refit-vs-direct export-worst (absolute dB@Hz)")
     for rate in HardwareLayout.rates {
         for center in [10000.0,14000,18000] {
             for gain in [6.2,-6.2] {
                 for q in [0.7,8.0] {
                     let input = Band(hz:center,gain:gain,q:q)
                     let test = try preview([input],.adjustable,rate)
+                    check(test.exported.bands.count == 1)
+                    let direct = [HardwareLayout.adjustable.quantize(input).filter(rate)]
+                    var rounding = Maximum(), refit = Maximum(), total = Maximum()
                     let b = test.exported.bands[0]
                     let f = [b.filter(rate)]
                     var id = Maximum(), dg = Maximum(), ig = Maximum(), analog = Maximum()
@@ -62,14 +65,21 @@ private func verifyRenders() throws {
                         let r = s.hz/b.hz
                         let shape = 20*log10(hypot(1-r*r,r*a/b.q)/hypot(1-r*r,r/(a*b.q)))
                         analog.record(shape-s.rounded,s.hz)
-                        guard i % 128 == 0 || s.hz == b.hz || s.hz == 20000 else { continue }
+                        let directDB = digital(direct,s.hz,rate)
+                        rounding.record(directDB-s.requested,s.hz)
+                        refit.record(s.rounded-directDB,s.hz)
+                        total.record(s.error,s.hz)
+                        let nearCenter = abs(s.hz - b.hz) < 800
+                        guard i % (nearCenter ? 8 : 128) == 0 || s.hz == b.hz ||
+                              s.hz == center || s.hz == test.worst.hz || s.hz == 20000 else { continue }
                         let impulse = impulseMagnitude(f,1,s.hz,rate)
                         let coefficient = digital(f,s.hz,rate)
                         id.record(impulse-coefficient,s.hz)
                         dg.record(coefficient-s.rounded,s.hz)
                         ig.record(impulse-s.rounded,s.hz)
                     }
-                    print(Int(rate),Int(center),gain,q,id,dg,ig,analog,abs(test.worst.error))
+                    print(Int(rate),Int(center),gain,q,id,dg,ig,analog,rounding,refit,total)
+                    check(total.db == abs(test.worst.error) && rounding.db > 0.19)
                     check(max(id.db,dg.db,ig.db) < tolerance)
                 }
             }
@@ -104,6 +114,29 @@ private func verifyRenders() throws {
     check(mismatch.points.contains { $0.hz == 2450 })
     check(abs(mismatch.worst.hz-dense.at) < 2 && abs(mismatch.worst.error+dense.db) < 0.002)
 
+    // High-Q distortion peaks need not occur at either filter center.
+    let treble = Band(hz:19921.5,gain:11.75,q:29)
+    let high = try preview([treble],.adjustable,44100)
+    let converted = high.exported.bands.map { $0.filter(44100) }
+    let source = [treble.filter(44100)]
+    var error = Maximum()
+    for i in 0...100000 {
+        let hz = 19000 + Double(i)/100
+        error.record(digital(converted,hz,44100)-digital(source,hz,44100),hz)
+    }
+    print("Treble mismatch",high.worst.error,high.worst.hz,"dense",error)
+    check(abs(high.worst.hz-error.at) < 0.02 && abs(abs(high.worst.error)-error.db) < 1e-6)
+    // A high shelf with resonance can peak above 20 kHz.
+    let shelf = try preview([Band(hz:20000,gain:8,q:3,kind:3)],.adjustable,48000)
+    let shelving = shelf.exported.bands.map { $0.filter(48000) }
+    var peak = Maximum()
+    for i in 0...40000 {
+        let hz = 20000 + Double(i)/10
+        peak.record(digital(shelving,hz,48000),hz)
+    }
+    print("Shelf peak",peak,"headroom",shelf.headroom)
+    check(peak.at > 20000 && abs(peak.db + shelf.exported.trim + shelf.headroom) < 1e-6)
+
     let many = (0..<12).map { i in Band(hz:Double(100+i*500),gain:i < 10 ? 0.5:8,q:2) }
     let optimized = try preview(many)
     let truncated = many.prefix(10).map { $0.filter(48000) }
@@ -131,7 +164,8 @@ private func verifyRenders() throws {
     for sign in [-1.0,1] {
         let rounded = try preview([Band(hz:2450.5,gain:sign*2.25,q:1.25)],.adjustable,48000,sign*1.25)
         check(rounded.exported.trim == sign*1.5 && rounded.preampDelta == sign*0.25)
-        check(HardwareLayout.roundGain(sign*2.25) == sign*2.5)
+        let direct = HardwareLayout.adjustable.quantize(Band(hz:2450.5,gain:sign*2.25,q:1.25))
+        check(direct.hz == 2451 && direct.q == 1.3 && direct.gain == sign*2.5)
         try HardwareLayout.adjustable.validate(rounded.exported)
     }
     for b in [Band(hz:10),Band(hz:.nan),Band(hz:1000,gain:.infinity),Band(hz:200,q:0),
@@ -147,6 +181,12 @@ private func verifyRenders() throws {
     rejects { try HardwareLayout.adjustable.validate(invalid) }
     invalid.bands = [Band(hz:120,gain:0.25,q:1)]
     rejects { try HardwareLayout.adjustable.validate(invalid) }
+
+    for bad in [Band(hz:2450.5),Band(hz:80,q:1.25),Band(hz:80,q:10.1),
+                Band(hz:80,gain:12.5),Band(hz:80,enabled:false)] {
+        invalid.bands = [bad]
+        rejects { try HardwareLayout.adjustable.validate(invalid) }
+    }
 
     let folder = URL(fileURLWithPath:".build/export111",isDirectory:true)
     let slots = [Profile(name:"A",bands:exact),Profile(name:"B",bands:many)]

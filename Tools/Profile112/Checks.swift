@@ -28,6 +28,15 @@ import SwiftUI
     let plain=Headphones.entries.first{$0.offset==nil}!
     check(!plain.studioCanFit && Headphones.samples(plain.id).isEmpty)
     check(HeadphoneEntry.catalogRevision.count==40)
+    check(StudioMeasurements.sources(for:plain).isEmpty)
+    for item in sony {
+        let curves=StudioMeasurements.sources(for:item)
+        check(curves.first?.id==item.id && Set(curves.map(\.id))==Set(sony.map(\.id)))
+        for curve in curves {
+            check(curve.aligned.count==CalibrationGrid.hz.count)
+            check(abs(CalibrationGrid.mean(curve.aligned))<1e-9)
+        }
+    }
     let sources=SourceCurve.load(sony[0].id)
     check(sources.contains{$0.info.rig != sources[0].info.rig && sources[0].exclusion($0) != nil})
     let variant=HeadphoneEntry(id:sony[0].id+" Mk II",brand:"Sony",preamp:0,params:[],offset:nil)
@@ -35,7 +44,6 @@ import SwiftUI
     print("PASS catalog, Sony 30 tuples, unknown channels, absent measurement, incompatible sources and variants")
 
     let m=Model()
-    m.changeEditor(true)
     m.choose(.flat)
     m.copyToOther()
     m.profile.name="Private listener"
@@ -46,28 +54,54 @@ import SwiftUI
     check(!m.live && m.beginOriginal()==nil)
     m.endAudition()
     m.live=true // QA route fixture only. No engine start.
+    let slotWet=comparisonTestGain()
+    m.studioPage = .parametric
+    for original in [false,true] {
+        let reference=m.beginStudioHold(original:original)!
+        check(m.beginOriginal()==nil)
+        m.toggleBypass()
+        check(m.studioHold==reference && m.dryPath==original && !m.bypassed)
+        m.endStudioHold(reference)
+        check(m.studioHold==nil && !m.dryPath && m.audition==nil)
+        let temporary=m.beginOriginal()!
+        check(m.beginStudioHold(original:original)==nil)
+        m.endOriginal(temporary)
+        check(!m.dryPath && abs(comparisonTestGain()-slotWet)<0.001)
+    }
+    m.studioPage = .headphones
+    print("PASS reference and Original holds are exclusive in both directions")
+    let slotHold=m.beginOriginal()!
+    check(m.bypassed && m.dryPath && m.stageStatus(.parametric)=="Skipped")
+    check(abs(comparisonTestGain()-m.dryGain)<0.001)
+    m.endOriginal(slotHold)
+    check(!m.bypassed && abs(comparisonTestGain()-slotWet)<0.001)
     m.beginAudition(entry)
     let wet=comparisonTestGain()
     let expected=min(0,m.frozen(entry.profile).level)
+    m.toggleBypass()
+    check(m.bypassed && m.audition?.candidate==entry.profile && m.dryPath)
+    check(m.stageStatus(.preamp)=="Skipped" && m.pathSummary=="Audition · matched dry")
+    check(abs(comparisonTestGain()-expected)<0.001)
+    m.toggleBypass()
+    check(!m.bypassed && m.audition?.candidate==entry.profile && abs(comparisonTestGain()-wet)<0.001)
     let first=m.beginOriginal()!
-    check(m.dryPath && m.pathSummary.contains("matched dry") && m.stageStatus(.personal)=="Skipped")
     check(m.beginOriginal()==nil && !m.beginInspect() && !m.previewInspect(nil))
+    check(m.dryPath && m.stageStatus(.personal)=="Skipped")
     let dry=comparisonTestGain()
     check(abs(dry-expected)<0.001)
     m.startBlind()
     check(m.blind==nil)
     m.endOriginal(first)
-    check(abs(comparisonTestGain()-wet)<0.001)
     check(!m.dryPath && m.pathSummary=="Audition")
-    check(m.audition?.candidate==entry.profile && m.audition?.original==nil)
+    check(abs(comparisonTestGain()-wet)<0.001)
+    check(m.audition?.candidate==entry.profile && m.bypassHold==nil)
     print("PASS 44.1 kHz 1 kHz wet, dry, IEC target dB",wet,dry,expected)
     m.endAudition()
     check(m.state==state && history==m.history.past.map(\.id) && other==m.other?.profile)
     m.beginAudition(sony[1])
     let second=m.beginOriginal()!
     m.endOriginal(first)
-    check(m.audition?.original==second)
-    check(m.dryPath)
+    check(m.bypassHold==second)
     m.live=false
     m.endOriginal(second)
     check(m.audition==nil && !m.live && m.state==state)
@@ -75,7 +109,6 @@ import SwiftUI
     m.toggleBypass()
     m.beginAudition(entry)
     check(m.bypassed && m.beginOriginal()==nil && abs(comparisonTestGain()-expected)<0.001)
-    check(m.dryPath && m.stageStatus(.preamp)=="Skipped")
     check(m.keepStudioAudition() && m.bypassed && m.other?.profile==other)
     m.toggleBypass()
     m.savePreset("Private listener copy")
@@ -108,6 +141,8 @@ import SwiftUI
         let p=StudioPalette(dark:dark)
         let name=dark ? "Graphite":"Porcelain"
         _=studioCapture(PublishedHeadphoneDetails(entry:entry,p:p),name+"-details",dark:dark)
+        _=studioCapture(StudioMeasurements(entry:entry,p:p),name+"-measurements",dark:dark)
+        _=studioCapture(PublishedHeadphoneDetails(entry:entry,p:p),name+"-details",dark:dark)
         for (w,h) in [(845,695),(930,870)] {
             m.beginAudition(entry)
             let token=m.beginOriginal()!
@@ -130,7 +165,7 @@ import SwiftUI
 
     // Send events only to this offscreen QA window. No global input or device access.
     m.beginAudition(entry)
-    let host=NSHostingView(rootView:OriginalControl(m:m,p:StudioPalette(dark:false))
+    let host=NSHostingView(rootView:MatchedBypassButton(m:m,p:StudioPalette(dark:false))
         .buttonStyle(StudioKey(p:StudioPalette(dark:false),small:true))
         .environment(\.accessibilityEnabled,true).frame(width:200,height:48))
     let window=NSWindow(contentRect:NSRect(x:-20000,y:-20000,width:200,height:48),
@@ -143,9 +178,11 @@ import SwiftUI
         RunLoop.main.run(until:Date(timeIntervalSinceNow:seconds))
         host.layoutSubtreeIfNeeded()
     }
-    func mouse(_ type:NSEvent.EventType,_ x:Double) {
+    var time=ProcessInfo.processInfo.systemUptime
+    func mouse(_ type:NSEvent.EventType,_ x:Double,_ elapsed:Double=0.08) {
+        time+=elapsed
         let event=NSEvent.mouseEvent(with:type,location:NSPoint(x:x,y:24),modifierFlags:[],
-            timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
+            timestamp:time,windowNumber:window.windowNumber,
             context:nil,eventNumber:1,clickCount:1,pressure:1)!
         window.sendEvent(event)
         settle()
@@ -157,34 +194,49 @@ import SwiftUI
         settle()
     }
     key(.keyDown)
-    let keyToken=m.audition?.original
+    let keyToken=m.bypassHold
     check(keyToken != nil)
     key(.keyDown,true)
-    check(m.audition?.original==keyToken)
+    check(m.bypassHold==keyToken)
     key(.keyUp)
-    check(m.audition?.original==nil)
+    check(m.bypassHold==nil)
+    let before=m.state, historyIDs=m.history.past.map(\.id)
+    let candidateIDs=m.audition!.candidate.bands.map(\.id)
+    let candidateWet=comparisonTestGain()
     mouse(.leftMouseDown,60)
-    check(m.audition?.original != nil)
+    check(m.bypassHold != nil && m.bypassed)
+    mouse(.leftMouseUp,60,0.4)
+    check(m.bypassHold==nil && !m.bypassed)
+    check(abs(comparisonTestGain()-candidateWet)<0.001)
+    mouse(.leftMouseDown,60)
     mouse(.leftMouseUp,60)
-    check(m.audition?.original==nil)
+    check(m.bypassed && m.bypassHold==nil && abs(comparisonTestGain()-expected)<0.001)
     mouse(.leftMouseDown,60)
-    check(m.audition?.original != nil)
+    mouse(.leftMouseUp,60,0.5)
+    check(m.bypassed && m.bypassHold==nil)
+    mouse(.leftMouseDown,60)
+    mouse(.leftMouseUp,60)
+    check(!m.bypassed && abs(comparisonTestGain()-candidateWet)<0.001)
+    mouse(.leftMouseDown,60)
+    check(m.bypassHold != nil)
     NotificationCenter.default.post(name:NSWindow.didResignKeyNotification,object:window)
     settle()
-    check(m.audition?.original==nil)
+    check(m.bypassHold==nil)
     mouse(.leftMouseUp,60)
+    check(!m.bypassed)
     mouse(.leftMouseDown,60)
     mouse(.leftMouseDragged,-60)
-    check(m.audition?.original==nil)
+    check(m.bypassHold==nil)
     mouse(.leftMouseUp,-60)
-    mouse(.leftMouseDown,150)
-    mouse(.leftMouseUp,150)
-    check(m.audition?.original != nil)
-    settle(3.2)
-    check(m.audition?.original==nil && m.audition?.candidate==entry.profile)
+    check(!m.bypassed && m.audition?.candidate.bands.map(\.id)==candidateIDs)
+    check(m.state==before && m.history.past.map(\.id)==historyIDs && m.other?.profile==other)
+    m.endAudition()
+    mouse(.leftMouseDown,60)
+    check(m.bypassed)
+    mouse(.leftMouseUp,60,0.5)
+    check(!m.bypassed && m.profile==before.profile)
     window.orderOut(nil)
     window.contentView=nil
-    m.endAudition()
-    print("PASS native O down/repeat/up, pointer press/drag out, release, focus loss and three-second return")
+    print("PASS native toggle, hold, already dry, O repeat, drag out, focus loss, identical preview, slot and history")
     m.live=false
 }

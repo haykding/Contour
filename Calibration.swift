@@ -229,6 +229,20 @@ struct CalibrationPreview {
     init(config:Correction,sources:[SourceCurve],id:String?,rate:Double,tone:Tone) {
         let input=FitPlan.make(config,sources)
         let fit=Profile.fitted(rate,config,headphoneID:id,plan:input)
+        self.init(config:config,sources:sources,id:id,rate:rate,tone:tone,input:input,fit:fit)
+    }
+
+    // Check cancellation between the expensive stages, outside the DSP routines.
+    static func preview(config:Correction,sources:[SourceCurve],id:String?,rate:Double,tone:Tone) throws -> Self {
+        try Task.checkCancellation()
+        let input=FitPlan.make(config,sources)
+        try Task.checkCancellation()
+        let fit=Profile.fitted(rate,config,headphoneID:id,plan:input)
+        try Task.checkCancellation()
+        return Self(config:config,sources:sources,id:id,rate:rate,tone:tone,input:input,fit:fit)
+    }
+
+    private init(config:Correction,sources:[SourceCurve],id:String?,rate:Double,tone:Tone,input:FitPlan,fit:Profile) {
         let base=fit.bands.map{$0.filter(rate)},extra=tone.filters(at:rate).map{$0.filter(rate)}
         let hz=CalibrationGrid.hz,raw=config.calibration?.imported?.raw ?? sources[0].raw,target=config.values(id)
         let range=config.options.low...config.options.high

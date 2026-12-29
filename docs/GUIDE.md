@@ -2,31 +2,37 @@
 
 [Install Contour](INSTALL.md) and open it from Applications. The app starts with live processing off. Edits to the working curve persist across launches. Use Save As before switching presets to keep your own versions.
 
-## Hybrid Studio · Contour 1.10.0
+## Contour 1.11.0 Studio Edition
 
-Open **Contour 1.10.0** in Applications. The preview has separate preferences. Quit any other copy before enabling Live EQ.
+Open **Contour 1.11.0** in Applications. This release shares settings with the 1.10.0 preview. Stable 1.5.0 uses separate preferences. Quit any other copy before enabling Live EQ.
 
 Choose Porcelain or Graphite in the header. Use **Headphones** to find a source, then **Use & calibrate** to open Auto Flat. Apply the fit before comparing. **Personal EQ** shapes the result and **Parametric EQ** edits the numbered filters. **Presets** manages saved copies. **Devices** stores a separate copy for each output. Selecting a device does not switch macOS audio.
 
-Select a signal block to open the inspector. At smaller window sizes use **Audio → Signal Path Inspector…**. For the blind comparison use **Blind test**. Choosing **Classic** in the footer keeps your current slots and saved data. Return with **Use Hybrid Studio** in the View menu. The following Listen, Calibrate and Expert instructions describe Classic.
+Select a signal block to open the inspector. At smaller window sizes use **Audio → Signal Path Inspector…**. For the blind comparison use **Blind test**.
 
 ### Compare, inspect and export
 
-In **Headphones**, preview a preset and hold **O** or **Hold Original** to compare. Release to return to the preview. Choose **Keep** to use the tuning or **Cancel** to restore the previous one.
+In **Headphones**, preview a preset and hold **Matched bypass** to compare. Release to return to the preview. Choose **Keep** to use the tuning or **Cancel** to restore the previous one.
 
 Choose **Audio → Audio Analyzer** to see the spectrum and stereo correlation. **Compact view** switches to a smaller display. The analyzer needs processed audio for live readings.
 
 Choose **Presets → Files → Export slot A for hardware** (or slot B) to preview a generic EQ layout. Check the error curve before saving a text copy. Enter the values into your hardware separately.
 
-## Everyday listening in Classic
+## Tune by ear
 
-Classic offers Listen, Calibrate and Expert views. Contour remembers the last view. Reopen **Help → Getting Started** whenever you need setup or permission guidance. Live EQ stays off until you enable it.
+Lower your listening level before using the generator. In **Parametric EQ**, enable **Listen on graph**. Move left for a lower tone or right for a higher one. Leave the graph to mute. Click to pin a frequency.
 
-- **Listen** keeps Personal EQ, meters, output, protection and comparisons together. Turn on Graph to see the response.
-- **Calibrate** adds measurement sources, target design, Auto Flat and fit previews. Compare predictions with measurements before applying.
-- **Expert** includes parametric filters, graph layers, solo and diagnostics.
+- **Peak** cuts 2 dB. **Dip** adds 1 dB. Choose **Broad peak** or **Broad dip** for a wider correction.
+- **Generator** lets you choose a tone or noise, set a sweep range and listen to one ear or both. Press Escape to stop.
+- Click **Matched bypass** to switch to the original sound. Hold it for a temporary comparison. Use Undo to remove an edit.
 
-<img width="800" src="images/listen.png" alt="Listen view showing the headphone picker, Personal EQ and meters">
+![Parametric EQ and generator](images/1.11.0/generator.png)
+
+## Choose apps
+
+Open **Devices → EQ by app**. Choose **Skip EQ** for an app to exclude it from both EQ and limiter protection. This choice persists across launches. Choose **Use EQ** to clear it and restart Live EQ when prompted.
+
+![App routing controls](images/1.11.0/apps.png)
 
 Open **Headphones** and pin a model to find it in **Favorites**. With Live EQ already enabled, choose **Audition** to hear its catalog tuning. **Cancel** returns to the original sound. **Keep** replaces the active slot in one undoable edit. Changing outputs ends the preview. Your assigned preset stays unchanged.
 
@@ -84,9 +90,8 @@ Open **Audio → Audio Diagnostics…** to preview the build, output rate, strea
 
 ### Keyboard shortcuts
 
-Open **Help → Keyboard Shortcuts** with **⌘/**. The **?** button under the graph opens the same reference while editing curves.
+Open **Help → Keyboard Shortcuts** with **⌘/**. Use the keyboard button in the footer for common editing shortcuts.
 
-<img width="620" src="images/shortcuts.png" alt="Contour keyboard shortcuts grouped by Personal EQ, playback, presets, calibration and optional global controls">
 
 | Action | In Contour | Optional global shortcut |
 |---|---|---|
@@ -144,7 +149,7 @@ Set up two tunings in A and B, finish any solo or audition, and start Live EQ on
 
 1. Choose **Start 10 trials**. Each trial starts on A. The app independently assigns X to A or B with equal probability before the run. Repeats are possible.
 2. Click **A**, **B** or **X**, or press the corresponding letter, as often as you like. Both reference filters keep processing the same input. Each selection uses a 512-frame transition. Wait for the controls to become available again.
-3. Listen to X and wait for the transition to finish. Choose **X is A** or **X is B**. Hybrid Studio lets you change your selection with **1** or **2**. Press **Return** or click **Submit** to commit it. Classic submits on selection. The next trial starts without showing the answer. Graphs, levels, preset names and conflicting shortcuts stay hidden or unavailable during the test.
+3. Listen to X and wait for the transition to finish. Choose **X is A** or **X is B**. Hybrid Studio lets you change your selection with **1** or **2**. Press **Return** or click **Submit** to commit it. The next trial starts without showing the answer. Graphs, levels, preset names and conflicting shortcuts stay hidden or unavailable during the test.
 
 The final score measures **discrimination**. It cannot tell you which tuning you prefer. The one-sided p-value is the probability of at least that many correct answers in ten independent fair guesses. For example, 8/10 gives 0.0546875, 9/10 gives 0.0107421875 and 10/10 gives 0.0009765625. Picking the best of several runs changes the odds. Matching is an estimate and the shared limiter can affect what you hear. A warning appears if the renderer detected limiting or clipping during the run.
 
@@ -178,7 +183,6 @@ Auto preamp estimates the maximum combined boost across both channels and subtra
 
 ## Output protection
 
-<img src="images/protection.png" width="340" alt="Output protection with 1 dB of headroom and the 8× true-peak limiter set to −0.5 dBTP">
 
 Open **Protection** in the bottom bar. These settings apply to every preset and both A/B slots. Start with 1 dB of headroom and a −0.5 dBFS ceiling. The initial settings of 0 dB and limiter off preserve earlier playback.
 

@@ -103,39 +103,36 @@ static inline Sample biquad(const Filter &b,Sample *z,Sample x){
 }
 struct Bank{
     CrossfeedState crossfeed;
-    Filter f[filterCapacity]; int n; double gain;
+    Filter f[filterCapacity]; int n; double gain; int split;
     double state[2][filterCapacity][2];
-    double run(double x,int ch){
+    double run(double x,int ch,double *postEQ=nullptr){
         // Never allow one bad input sample to poison the recursive state.
         if(!std::isfinite(x))x=0;
         x*=gain;
-        for(int i=0;i<n;i++){
-            auto &b=f[i];
-            if(b.channel && b.channel!=ch+1) continue;
-            x=biquad(b,state[ch][i],x);
-        }
+        auto apply=[&](int start,int end){
+            for(int i=start;i<end;i++){
+                auto &b=f[i];
+                if(b.channel && b.channel!=ch+1) continue;
+                x=biquad(b,state[ch][i],x);
+            }
+        };
+        if(postEQ){
+            apply(0,split);
+            *postEQ=x;
+            apply(split,n);
+        }else apply(0,n);
         return x;
     }
 };
-// The main thread publishes whole tunings. The render thread owns the
-// running filter states and publishes complete loudness snapshots back.
-struct Tuning { Bank bank; double seed; bool fixedIEC; };
-static Latest<Tuning> tunings;
-static Latest<MatchReading> readings;
-static Bank current{},nextBank{};
-static int fade=0;
-static LoudnessMatch match;
-static LookaheadLimiter limiter;
-static bool limiting=false;
 // One double per ear. Inputs are already sanitized by render(). The two
 // lanes have independent histories even for a channel-specific section.
-struct BlindBank {
+struct StereoBank {
     CrossfeedState crossfeed;
     Filter f[filterCapacity]; int n; double gain;
+    int split;
     simd_double2 state[filterCapacity][2];
-    simd_double2 run(double l,double r){
-        simd_double2 x=simd_double2{l,r}*gain;
-        for(int i=0;i<n;i++){
+    simd_double2 apply(simd_double2 x,int start,int end){
+        for(int i=start;i<end;i++){
             auto &b=f[i];
             auto y=biquad(b,state[i],x);
             if(!b.channel)x=y;
@@ -144,14 +141,30 @@ struct BlindBank {
         }
         return x;
     }
+    simd_double2 run(double l,double r,simd_double2 *postEQ=nullptr){
+        auto x=simd_double2{l,r}*gain;
+        if(!postEQ)return apply(x,0,n);
+        *postEQ=apply(x,0,split);
+        return apply(*postEQ,split,n);
+    }
 };
+// The main thread publishes whole tunings. The render thread owns the
+// running filter states and publishes complete loudness snapshots back.
+struct Tuning { StereoBank bank; double seed; bool fixedIEC; };
+static Latest<Tuning> tunings;
+static Latest<MatchReading> readings;
+static StereoBank current{},nextBank{};
+static int fade=0;
+static LoudnessMatch match;
+static LookaheadLimiter limiter;
+static bool limiting=false;
 // One producer (editor), one consumer (IOProc). Keep the ordinary tuning
 // and its dry matcher running underneath the temporary comparison.
 struct BlindCommand {
     enum Kind { start, select, finish } kind;
     unsigned serial;
     bool b;
-    BlindBank banks[2];
+    StereoBank banks[2];
 };
 static Latest<BlindCommand> blindCommands;
 static std::atomic<unsigned> blindDone{0};
@@ -160,7 +173,7 @@ static unsigned blindSerial=0; // producer only
 unsigned beginBlind(const Filter *a,int na,double ga,CrossfeedDSP ma,
                     const Filter *b,int nb,double gb,CrossfeedDSP mb){
     BlindCommand cmd{};
-    auto setup=[](BlindBank &bank,const Filter *f,int n,double db,CrossfeedDSP mix){
+    auto setup=[](StereoBank &bank,const Filter *f,int n,double db,CrossfeedDSP mix){
         bank.n=std::clamp(n,0,filterCapacity);
         if(bank.n)std::copy_n(f,bank.n,bank.f);
         bank.gain=pow(10.,db/20);
@@ -188,7 +201,7 @@ void endBlind(){
 unsigned settledBlind(){return blindDone.load();}
 int blindProtection(){return blindLimited.load();}
 struct BlindRender {
-    BlindBank banks[2];
+    StereoBank banks[2];
     bool active;
     int remaining,settle;
     unsigned serial;
@@ -230,6 +243,8 @@ struct BlindRender {
 };
 static BlindRender blind{};
 static StereoLevels levels;
+static PathLevels pathLevels;
+int readPathLevels(PathReading *result){return pathLevels.read(*result,levels.generation());}
 void enableLevels(int enabled){levels.enable(enabled!=0);}
 void resetLevels(){levels.reset();}
 int readLevels(LevelReading *result){return levels.read(*result);}
@@ -308,6 +323,9 @@ void configureEQ(const Filter *filters,int count,double db,double initialDryDB,i
     configureStereoEQ(filters,count,db,initialDryDB,fixedIEC,{});
 }
 void configureStereoEQ(const Filter *filters,int count,double db,double initialDryDB,int fixedIEC,CrossfeedDSP mix){
+    configureStagedEQ(filters,count,count,db,initialDryDB,fixedIEC,mix);
+}
+void configureStagedEQ(const Filter *filters,int count,int parametricCount,double db,double initialDryDB,int fixedIEC,CrossfeedDSP mix){
     Tuning update{};
     if(mix.feed>0 && mix.feed<=.3 && mix.pole>=0 && mix.pole<1 && mix.delay>=0 && mix.delay<=maxDelay)
         update.bank.crossfeed.mix=mix;
@@ -315,6 +333,7 @@ void configureStereoEQ(const Filter *filters,int count,double db,double initialD
     update.seed=pow(10.,std::min(initialDryDB,0.)/20);
     auto &pending=update.bank;
     pending.n=std::clamp(count,0,filterCapacity);
+    pending.split=std::clamp(parametricCount,0,pending.n);
     if(pending.n) std::copy_n(filters,pending.n,pending.f);
     pending.gain=pow(10.,db/20);
     tunings.publish(update);
@@ -340,6 +359,11 @@ static OSStatus render(AudioObjectID,const AudioTimeStamp*,const AudioBufferList
         fade=512;
         match.reset(tunings.value().seed,dryMix==0,tunings.value().fixedIEC);
     }
+    // Do not attribute a bank crossfade to one tuning or publish blind audio.
+    const bool track=metering && !blind.active && !fade && dryMix==(dry ? 512:0);
+    pathLevels.begin(track ? levels.activeGeneration():0,dry);
+    auto &path=pathLevels.peaks;
+    const bool wet=track && !dry;
     const bool ramping=match.fixedIEC && match.remaining;
     float high=0;
     double left=0,lowest=1;
@@ -350,12 +374,22 @@ static OSStatus render(AudioObjectID,const AudioTimeStamp*,const AudioBufferList
         double l=input[i-1],r=input[i];
         if(!std::isfinite(l))l=0;
         if(!std::isfinite(r))r=0;
-        left=current.run(l,0);
-        double y=current.run(r,1);
+        simd_double2 eq;
+        const auto filtered=current.run(l,r,wet ? &eq:nullptr);
+        left=filtered.x;
+        double y=filtered.y;
+        if(track)PathLevels::add(path.input,l,r);
+        if(wet){
+            PathLevels::add(path.trim,l*current.gain,r*current.gain);
+            PathLevels::add(path.parametric,eq.x,eq.y);
+            PathLevels::add(path.personal,left,y);
+        }
         current.crossfeed.process(left,y);
+        if(wet)PathLevels::add(path.crossfeed,left,y);
         const bool transitioning=fade!=0;
         if(fade){
-            double nl=nextBank.run(l,0),nr=nextBank.run(r,1);
+            const auto next=nextBank.run(l,r);
+            double nl=next.x,nr=next.y;
             nextBank.crossfeed.process(nl,nr);
             left+=(nl-left)*(513-fade)/512.;
             y+=(nr-y)*(513-fade)/512.;
@@ -372,6 +406,7 @@ static OSStatus render(AudioObjectID,const AudioTimeStamp*,const AudioBufferList
         }
         if(match.fixedIEC)match.rampFixed();
         else if(!transitioning)match.finishFrame();
+        if(track)PathLevels::add(path.beforeInspect,left,y);
         if(inspection.mix || inspection.pending.frames)inspection.frame(left,y);
         if(blind.active)blind.frame(l,r,left,y);
         const double preL=left,preR=y;
@@ -382,10 +417,15 @@ static OSStatus render(AudioObjectID,const AudioTimeStamp*,const AudioBufferList
         if(framePeak>1)++clipped;
         samples[i-1]=std::clamp(left,-1.,1.);
         samples[i]=std::clamp(y,-1.,1.);
+        if(track){
+            PathLevels::add(path.pre,preL,preR);
+            PathLevels::add(path.post,samples[i-1],samples[i]);
+            path.gain=std::min(path.gain,gain);
+        }
         if(metering)levels.add(preL,preR,samples[i-1],samples[i],left,y,gain,limiting ? &limiter:nullptr);
     }
     if(blind.active && (lowest<.999999 || clipped))blindLimited=true;
-    if(metering)levels.publish();
+    if(metering){levels.publish();pathLevels.publish();}
     if(ramping)match.reading.gainDB=20*std::log10(match.gain);
     readings.publish(match.reading);
     spectrum.push((float*)dst.mData,int(dst.mDataByteSize/(2*sizeof(float))));
@@ -486,6 +526,7 @@ template<class T> T get(AudioObjectID id,AudioObjectPropertySelector sel){
     AudioObjectGetPropertyData(id,&addr,0,nullptr,&size,&value);
     return value;
 }
+#include "RoutingBridge.h"
 void enumerateOutputs(void (^visit)(const char *,const char *)){
 #ifndef CONTOUR_QA
     AudioObjectPropertyAddress list={kAudioHardwarePropertyDevices,kAudioObjectPropertyScopeGlobal,0};
@@ -533,9 +574,20 @@ const char *outputName(){
 #endif
 #include "LiveOwner.h"
 static LiveOwner::Lease liveOwner;
+#include "ProbeOutput.h"
+#ifdef CONTOUR_CALLBACK_TRACE
+#include "CallbackTraceWriter.h"
+static CallbackTrace callbackTrace;
+static CallbackTraceWriter traceWriter(callbackTrace);
+void drainCallbackTrace(){traceWriter.drain();}
+#endif
 void stopEQ(){
+    probeStop();
     enableSpectrum(0);
     if(proc){AudioDeviceStop(device,proc);AudioDeviceDestroyIOProcID(device,proc);proc=nullptr;}
+#ifdef CONTOUR_CALLBACK_TRACE
+    traceWriter.finish(clippedFrames(),renderedBlocks());
+#endif
     if(device){AudioHardwareDestroyAggregateDevice(device);device=0;}
     if(tap){AudioHardwareDestroyProcessTap(tap);tap=0;}
     requests.take();
@@ -553,7 +605,37 @@ static NSDictionary *monitorConfig(NSString *uid,NSString *tapUID){
              @"taps":@[@{@"uid":tapUID,@"drift":@YES}],
              @kAudioAggregateDeviceTapAutoStartKey:@NO};
 }
-static int startOwnedEQ(int enableLimiter,double ceilingDB,int truePeak,unsigned expectedID,const char *expectedUID,double expectedRate){
+#ifdef CONTOUR_CALLBACK_TRACE
+
+static OSStatus tracedRender(AudioObjectID deviceID,const AudioTimeStamp *now,
+        const AudioBufferList *in,const AudioTimeStamp *inputTime,
+        AudioBufferList *out,const AudioTimeStamp *outputTime,void *context){
+    const unsigned phase=callbackTrace.phase.load(std::memory_order_relaxed);
+    const auto start=mach_absolute_time();
+    const auto result=render(deviceID,now,in,inputTime,out,outputTime,context);
+    if(phase){
+        unsigned frames=0;
+        float left=0,right=0;
+        if(out->mNumberBuffers && out->mBuffers[0].mNumberChannels==2){
+            const auto &buffer=out->mBuffers[0];
+            const auto *samples=static_cast<const float *>(buffer.mData);
+            if(samples)frames=buffer.mDataByteSize/(2*sizeof(float));
+            for(unsigned i=0;i<frames;++i){
+                left=std::max(left,std::abs(samples[i*2]));
+                right=std::max(right,std::abs(samples[i*2+1]));
+            }
+        }
+        const AudioTimeStamp timestamp=outputTime ? *outputTime:AudioTimeStamp{};
+        callbackTrace.push({start,mach_absolute_time(),timestamp.mHostTime,timestamp.mSampleTime,
+                            frames,phase,timestamp.mFlags,left,right});
+    }
+    return result;
+}
+static constexpr auto playbackProc=tracedRender;
+#else
+static constexpr auto playbackProc=render;
+#endif
+static int startOwnedEQ(int enableLimiter,double ceilingDB,int truePeak,unsigned expectedID,const char *expectedUID,double expectedRate,const RouteProcess *excluded,int count){
     // The IOProc has stopped, so we temporarily own its consumer slot.
     // Retain the last tuning on restart even with no new publication.
     tunings.take();
@@ -569,7 +651,15 @@ static int startOwnedEQ(int enableLimiter,double ceilingDB,int truePeak,unsigned
     AudioObjectPropertyAddress addr={kAudioHardwarePropertyTranslatePIDToProcessObject,kAudioObjectPropertyScopeGlobal,0};
     UInt32 me=0,size=sizeof(me);
     if(AudioObjectGetPropertyData(kAudioObjectSystemObject,&addr,sizeof(pid),&pid,&size,&me)||!me)return -3;
-    CATapDescription *desc=[[CATapDescription alloc] initExcludingProcesses:@[@(me)] andDeviceUID:uid withStream:0];
+    NSMutableArray<NSNumber *> *omit=[NSMutableArray arrayWithObject:@(me)];
+    for(int i=0;i<count;i++){
+        const auto &item=excluded[i];
+        RouteProcess now{};
+        if(!routeIdentity(item.object,now) || now.pid!=item.pid || now.launch!=item.launch ||
+           now.owner!=item.owner || now.ownerLaunch!=item.ownerLaunch || [omit containsObject:@(item.object)])return -61003;
+        [omit addObject:@(item.object)];
+    }
+    CATapDescription *desc=[[CATapDescription alloc] initExcludingProcesses:omit andDeviceUID:uid withStream:0];
     desc.name=@"Contour EQ";desc.privateTap=YES;desc.muteBehavior=CATapMutedWhenTapped;
     OSStatus err=AudioHardwareCreateProcessTap(desc,&tap);
     if(err)return err;
@@ -588,18 +678,21 @@ static int startOwnedEQ(int enableLimiter,double ceilingDB,int truePeak,unsigned
     dryMix=bypass.load() ? 512:0;
     err=AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)config,&device);
     if(!err && get<double>(device,kAudioDevicePropertyNominalSampleRate)!=format.mSampleRate)err=-5;
-    if(!err)err=AudioDeviceCreateIOProcID(device,render,nullptr,&proc);
+    if(!err)err=AudioDeviceCreateIOProcID(device,playbackProc,nullptr,&proc);
     if(!err && !sameOutput())err=-2;
+#ifdef CONTOUR_CALLBACK_TRACE
+    if(!err)traceWriter.open(std::getenv("CONTOUR_TRACE_DIR"),format.mSampleRate);
+#endif
     if(!err)err=AudioDeviceStart(device,proc);
     if(err)stopEQ();
     return err;
 }
-int startEQ(int enableLimiter,double ceilingDB,int truePeak,unsigned expectedID,const char *expectedUID,double expectedRate){
+int startEQ(int enableLimiter,double ceilingDB,int truePeak,unsigned expectedID,const char *expectedUID,double expectedRate,const RouteProcess *excluded,int count){
     stopEQ();
     NSString *path=[NSTemporaryDirectory() stringByAppendingPathComponent:@"local.haykding.Contour.LiveEQ.lock"];
     int err=liveOwner.acquire(path);
     if(err)return err;
-    err=startOwnedEQ(enableLimiter,ceilingDB,truePeak,expectedID,expectedUID,expectedRate);
+    err=startOwnedEQ(enableLimiter,ceilingDB,truePeak,expectedID,expectedUID,expectedRate,excluded,count);
     if(err)liveOwner.release();
     return err;
 }

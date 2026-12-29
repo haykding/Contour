@@ -120,13 +120,28 @@ final class PresetStorage {
         return nil
     }
 
-    init(_ key:String, defaults:UserDefaults=settings, directory:URL?=nil) {
+    @MainActor init(_ key:String, defaults:UserDefaults?=nil, directory:URL?=nil) {
         self.key=key
+        let defaults=defaults ?? settings
         self.defaults=defaults
         #if QA
         let directory=directory ?? FileManager.default.temporaryDirectory.appendingPathComponent(qaDomain)
         #else
-        let directory=directory ?? URL.applicationSupportDirectory.appendingPathComponent("Contour/Recovery")
+        let storageRoot = switch Bundle.main.bundleIdentifier {
+        case "local.haykding.Contour.StudioInternal113": "Contour Studio 110113 Internal"
+        case "local.haykding.Contour.StudioAnalyzerInternal110": "Contour Studio Analyzer 110110 Internal"
+        case "local.haykding.Contour.StudioAnalyzerInternal109": "Contour Studio Analyzer 110109 Internal"
+        case "local.haykding.Contour.StudioCombinedInternal108": "Contour Combined 110108 Internal"
+        case "local.haykding.Contour.StudioCombinedInternal": "Contour Combined Internal"
+        case "local.haykding.Contour.StudioMixInternal": "Contour Mix Internal"
+        case "local.haykding.Contour.StudioToolbarInternal": "Contour Toolbar Internal"
+        case "local.haykding.Contour.StudioListenInternal": "Contour Listen Internal"
+        case "local.haykding.Contour.StudioGeneratorInternal": "Contour Generator Internal"
+        case "local.haykding.Contour.StudioPEQInternal": "Contour Studio PEQ Internal"
+        case "local.haykding.Contour.StudioInternal": "Contour Studio Internal"
+        default: "Contour"
+        }
+        let directory=directory ?? URL.applicationSupportDirectory.appendingPathComponent(storageRoot+"/Recovery")
         #endif
         guard let object=defaults.object(forKey:key) else {return}
         guard let data=object as? Data else {blocked=true;return}

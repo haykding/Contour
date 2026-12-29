@@ -3,13 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 sdk=.build/Sparkle-2.11.0/bin
-plist=Contour.app/Contents/Info.plist
-version=$(plutil -extract CFBundleShortVersionString raw "$plist")
+source Tools/update-bundle.zsh
 feed=$(plutil -extract SUFeedURL raw "$plist")
 public=$(plutil -extract SUPublicEDKey raw "$plist")
 swift Tools/VerifyUpdate.swift config "$feed" "$public"
 [[ "$version" =~ '^[0-9]+(\.[0-9]+){2}$' ]] || exit 2
-lipo -verify_arch arm64 Contour.app/Contents/MacOS/Contour
+lipo -verify_arch arm64 "$app"/Contents/MacOS/Contour
 out=".build/updates/$version"
 name="Contour-$version-arm64"
 prefix="https://github.com/haykding/Contour/releases/download/v$version/"
@@ -21,13 +20,13 @@ if [[ -n "${CONTOUR_KEY_FILE:-}" ]]; then
 fi
 case "${1:-}" in
     prepare)
-        codesign --verify --deep --strict Contour.app
+        codesign --verify --deep --strict "$app"
         mkdir -p .build/updates
         [[ ! -e "$out" ]] || { echo "Already prepared $out" >&2; exit 2; }
         temp=$(mktemp -d .build/updates/.prepare.XXXXXXXX)
         trap 'rm -rf "$temp"' EXIT
         archive="$temp/$name.zip"
-        ditto -c -k --keepParent Contour.app "$archive"
+        ditto -c -k --keepParent "$app" "$archive"
         "$sdk/sign_update" "${key[@]}" -p "$archive" > "$archive.sig"
         "$sdk/sign_update" "${key[@]}" --verify "$archive" "$(cat "$archive.sig")"
         swift Tools/VerifyUpdate.swift "$public" "$(cat "$archive.sig")" "$archive"

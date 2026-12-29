@@ -80,6 +80,7 @@ extension Profile {
     }
 }
 
+#if QA
 struct AdvancedControls: View {
     @ObservedObject var m: Model
 
@@ -143,9 +144,6 @@ struct AdvancedControls: View {
                 Spacer()
                 Button("Reset tone shape") { m.profile.toneSettings.shape = ToneShape() }
             }
-            if m.compactListen {
-                Button("Show response graph") { m.showingToneShape=false; m.listenGraph=true }
-            }
             Text("Tilt left for warmth or right for brightness.").font(.callout)
             adjustment("Tilt", tone(\.tilt), -1.5...1.5, 0.1, "%+.1f dB/oct")
             adjustment("Pivot", tone(\.pivot), 200...4000, 50, "%.0f Hz")
@@ -176,3 +174,5 @@ struct AdvancedControls: View {
         }
     }
 }
+
+#endif

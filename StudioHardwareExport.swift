@@ -42,12 +42,12 @@ struct StudioHardwareExport: View {
                     }
                 } else { ProgressView("Fitting stereo filters…") }
             }.frame(maxWidth:.infinity,minHeight:245)
-            Text("Active EQ and tone are fitted at the selected rate. The slot preamp is rounded separately. Disabled bands, crossfeed, level matching and limiting are omitted.")
+            Text("Active EQ + tone · Excludes disabled bands, crossfeed, level matching and limiter")
                 .foregroundStyle(source.profile.headphoneMix.enabled ? p.accent:p.soft)
                 .fixedSize(horizontal:false,vertical:true)
             if let writeError { Text(writeError).foregroundStyle(p.accent).lineLimit(3) }
             HStack {
-                Text("Saves a text copy only. Both slots stay unchanged.").font(.callout)
+                Text("Text copy · Slots unchanged").font(.callout)
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(StudioKey(p:p))
                 Button("Save copy…") {
@@ -91,7 +91,7 @@ struct HardwareComparison: View {
     let p: StudioPalette
 
     private func db(_ value: Double) -> String {
-        String(format:"%+.3f dB",abs(value) < 0.0005 ? 0 : value).replacingOccurrences(of:"-",with:"−")
+        studioText("%+.3f dB",abs(value) < 0.0005 ? 0 : value).replacingOccurrences(of:"-",with:"−")
     }
 
     var body: some View {
@@ -106,13 +106,15 @@ struct HardwareComparison: View {
             graph.frame(height:154).background(p.plot,in:RoundedRectangle(cornerRadius:8))
                 .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(p.line))
                 .accessibilityLabel("Stereo EQ before preamp, 20 Hz to 20 kHz. Export error shown below.")
-            Text("Worst \(db(preview.worst.error)) at \(String(format:"%.1f",preview.worst.hz)) Hz   ·   RMS \(String(format:"%.3f",preview.rms)) dB")
-            Text("Export error only · 4097 log points from 20 Hz to 20 kHz · Target fit excluded")
+            Text("Worst \(db(preview.worst.error)) at \(studioText("%.1f",preview.worst.hz)) Hz   ·   RMS \(studioText("%.3f",preview.rms)) dB")
+            Text("Export only · RMS over 4,097 log points · 20 Hz–20 kHz · Target fit excluded")
                 .font(.callout).foregroundStyle(p.soft)
             HStack {
                 Text("Preamp \(db(preview.exported.trim))  (Δ \(db(preview.preampDelta)))")
                 Spacer()
                 Text("Estimated headroom \(db(preview.headroom))")
+                    .help("Rounded EQ with preamp, from DC to half the design rate.")
+                    .accessibilityHint("Includes rounded preamp and peaks outside the plotted range.")
                     .foregroundStyle(preview.headroom < -0.0005 ? p.accent:p.ink)
             }
             if preview.headroom < -0.0005 {

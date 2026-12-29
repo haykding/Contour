@@ -122,7 +122,7 @@ struct StudioPresets:View {
             case .delete:Text("Remove the saved preset. Working slots and device copies stay unchanged.")
             case .replace:Text("Overwrite this saved preset with slot "+m.slotName+". Existing device copies stay unchanged.")
             case .assign:
-                Text("Save an independent copy for "+m.device+". The current tuning and system output stay unchanged.")
+                Text("Recall this copy automatically when switching to "+m.device+"? Slots A and B stay unchanged now.")
                 if let prior=job.assignment {Text("Replaces “"+prior.name+"”.")}
             case .choose:
                 Text("Replace unsaved changes in slot "+m.slotName+"? Undo restores your previous tuning.")
@@ -137,14 +137,18 @@ struct StudioPresets:View {
     }
 
     var body:some View {
-        let all=m.presets
+        let favorites=(m.saved+[.hd,.flat]).filter{stars.contains($0.name)}
+        let saved=m.saved.filter{!stars.contains($0.name)}
+        let builtins=[Profile.hd,.flat].filter{!stars.contains($0.name)}
+        let all=favorites+saved+builtins
         let selected=all.first(where:{$0.name==selection}) ?? all.first(where:{$0==m.profile}) ?? m.saved.first ?? Profile.hd
         return GeometryReader {geo in
             let wide=geo.size.width>=1080
             HStack(spacing:wide ? 18:12) {
                 VStack(alignment:.leading,spacing:12) {
                     HStack {
-                        Text("My presets").font(.system(size:wide ? 21:18,weight:.bold))
+                        Text("Presets").font(.system(size:wide ? 21:18,weight:.bold))
+                        StudioSectionHelp(title:"Presets",text:"Turn the dial or select a row to preview. The graph includes tone before preamp. Load replaces the active slot. Assign saves an independent copy for the current output.",p:p)
                         Spacer()
                         Menu("Files") {
                             Button("Export slot \(m.slotName) for hardware…") {
@@ -157,20 +161,23 @@ struct StudioPresets:View {
                             .buttonStyle(StudioKey(p:p,active:true,small:!wide))
                             .disabled(m.preventSave || m.libraryStore.blocked)
                     }
-                    Text("Slot "+m.slotName+" · "+m.profile.name+(m.dirty ? " · Unsaved":""))
-                        .font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                    Text("Selecting a preset previews it here. Device assignments keep independent copies.")
-                        .font(.callout).foregroundStyle(p.soft).lineLimit(nil).fixedSize(horizontal:false,vertical:true)
-                        .padding(10).frame(maxWidth:.infinity,alignment:.leading).background(p.inset,in:RoundedRectangle(cornerRadius:7))
-                    ScrollView {
-                        LazyVStack(spacing:0) {
-                            if !m.saved.isEmpty {
-                                ForEach(m.saved,id:\.name){item in row(item,selected)}
+                    HStack {
+                        StudioBrowseDial(p:p,title:"Browse presets",ids:all.map(\.name),selected:selected.name,label:selected.name){selection=$0}
+                            .frame(width:52,height:50)
+                        VStack(alignment:.leading,spacing:4) {
+                            Text("Slot "+m.slotName+(m.dirty ? " · Unsaved":"")).font(.callout.bold())
+                            Text(m.profile.name).foregroundStyle(p.soft).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                    ScrollViewReader {scroll in
+                        ScrollView {
+                            LazyVStack(spacing:0) {
+                                group("Favorites",favorites,selected)
+                                group("Saved",saved,selected)
+                                group("Built-in",builtins,selected)
                             }
-                            Text("BUILT-IN").font(.caption.bold()).foregroundStyle(p.soft)
-                                .frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,9)
-                            row(.hd,selected)
-                            row(.flat,selected)
+                        }.onChange(of:all.map(\.name)+[selected.name],initial:true){_,_ in
+                            scroll.scrollTo(selected.name)
                         }
                     }
                     if m.libraryStore.notice != nil {
@@ -186,6 +193,14 @@ struct StudioPresets:View {
         .onChange(of:m.naming){old,new in if old && !new && m.saved.contains(m.profile) {selection=m.profile.name}}
     }
 
+    @ViewBuilder private func group(_ title:String,_ items:[Profile],_ selected:Profile)->some View {
+        if !items.isEmpty {
+            Text(title.uppercased()).font(.caption.bold()).foregroundStyle(p.soft)
+                .frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,9)
+            ForEach(items,id:\.name){item in row(item,selected).id(item.name)}
+        }
+    }
+
     private func row(_ item:Profile,_ selected:Profile)->some View {
         let active=selected==item
         let favorite=stars.contains(item.name)
@@ -199,7 +214,7 @@ struct StudioPresets:View {
                             .font(.caption).foregroundStyle(p.soft).truncationMode(.middle)
                     }
                     Spacer(minLength:0)
-                    if item==m.profile {Text("Loaded").font(.caption.bold()).foregroundStyle(p.accent)}
+                    if item==m.profile || (m.dirty && item.name==m.profile.name) {Text(item==m.profile ? "Loaded":"Edited").font(.caption.bold()).foregroundStyle(p.accent)}
                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected:[])
             Button {
@@ -231,7 +246,7 @@ struct StudioPresets:View {
         return VStack(alignment:.leading,spacing:wide ? 12:8) {
             Text(item.name).font(.system(size:wide ? 22:18,weight:.bold)).truncationMode(.middle).help(item.name)
             HStack(spacing:12) {
-                if let art=Self.art {
+                if info != nil,let art=Self.art {
                     Image(nsImage:art).resizable().scaledToFit().padding(5)
                         .frame(width:wide ? 120:78,height:wide ? 80:55)
                         .background(p.inset,in:RoundedRectangle(cornerRadius:8)).accessibilityHidden(true)
@@ -243,6 +258,7 @@ struct StudioPresets:View {
             }
             HStack {
                 Text("━ Filter response").foregroundStyle(p.accent)
+                Text(studioText("%.1f kHz",m.rate/1000)).monospacedDigit().foregroundStyle(p.soft)
                 Spacer()
                 if m.currentAssignment?.profile==item {Text("Assigned to current output").foregroundStyle(p.signal)}
                 else {Text(user ? "Saved copy":"Built-in").foregroundStyle(p.soft)}
@@ -250,10 +266,10 @@ struct StudioPresets:View {
             StudioProfilePlot(profile:item,rate:m.rate,p:p).frame(minHeight:85,maxHeight:.infinity)
             HStack(spacing:6){
                 stat("Filters",String(item.bands.filter(\.enabled).count))
-                stat("Preamp",item.auto ? "Auto":String(format:"%+.1f dB",item.trim))
+                stat("Preamp",item.auto ? "Auto":studioText("%+.1f dB",item.trim))
                 stat("Source",measured ? "Measured":"EQ only")
             }
-            Text(tone.bypass ? "Personal EQ · Bypassed":"Personal EQ · "+gains.map{String(format:"%+.1f",$0)}.joined(separator:" / ")+" dB")
+            Text(tone.bypass ? "Personal EQ · Bypassed":"Personal EQ · "+gains.map{studioText("%+.1f",$0)}.joined(separator:" / ")+" dB")
                 .foregroundStyle(p.soft).font(.caption).monospacedDigit()
             p.line.frame(height:1)
             HStack(spacing:6) {
@@ -261,9 +277,9 @@ struct StudioPresets:View {
                     if m.dirty || m.preventSave {propose(.choose,item)} else {m.choose(item)}
                 }.buttonStyle(StudioKey(p:p,active:true,small:!wide)).disabled(loaded && !m.preventSave)
                 if user {
-                    Button("Replace with current"){propose(.replace,item)}.disabled(m.preventSave || m.libraryStore.blocked || loaded)
+                    Button("Overwrite…"){propose(.replace,item)}.disabled(m.preventSave || m.libraryStore.blocked || loaded)
                 }
-                Button("Assign to output"){propose(.assign,item)}
+                Button("Assign…"){propose(.assign,item)}
                     .disabled(m.deviceUID.isEmpty || m.assignmentsBlocked)
                     .help("Assign a snapshot to "+m.device)
             }
@@ -273,5 +289,88 @@ struct StudioPresets:View {
                 if user {Button("Delete"){propose(.delete,item)}.foregroundStyle(p.accent)}
             }.disabled(m.libraryStore.blocked)
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+    }
+}
+
+/// Browses the displayed rows only. IDs stay stable across route and list changes.
+struct StudioBrowseDial:NSViewRepresentable {
+    let p:StudioPalette
+    let title:String
+    let ids:[String]
+    let selected:String
+    let label:String
+    let select:(String)->Void
+
+    func makeNSView(context:Context)->Dial {
+        let dial=Dial()
+        dial.focusRingType = .exterior
+        dial.target=dial
+        dial.action = #selector(Dial.changed)
+        return dial
+    }
+    func updateNSView(_ dial:Dial,context:Context) {
+        if dial.ids != ids {dial.drag=nil}
+        dial.ids=ids
+        dial.pick=select
+        dial.palette=p
+        dial.maxValue=Double(max(1,ids.count-1))
+        dial.doubleValue=Double(ids.firstIndex(of:selected) ?? 0)
+        dial.isEnabled=context.environment.isEnabled && ids.count>1
+        dial.setAccessibilityLabel(title)
+        dial.setAccessibilityValueDescription(label)
+        dial.needsDisplay=true
+    }
+    static func dismantleNSView(_ dial:Dial,coordinator:()) {
+        dial.pick=nil
+        dial.drag=nil
+    }
+
+    final class Dial:NSSlider {
+        var ids=[String]()
+        var pick:((String)->Void)?
+        var palette:StudioPalette?
+        var drag:(y:CGFloat,index:Int)?
+        override var isFlipped:Bool {true}
+        override var acceptsFirstResponder:Bool {isEnabled}
+        override var intrinsicContentSize:NSSize {NSSize(width:52,height:50)}
+        override func draw(_ dirtyRect:NSRect) {
+            guard let palette,let context=NSGraphicsContext.current?.cgContext else{return}
+            StudioRotary.Control.render(context,bounds:bounds,palette:palette,
+                position:ids.count>1 ? 2*doubleValue/maxValue-1:0,selected:isEnabled,labels:false)
+        }
+        override func resetCursorRects(){if isEnabled {addCursorRect(bounds,cursor:.resizeUpDown)}}
+        private func move(_ proposed:Int) {
+            guard isEnabled,!ids.isEmpty else{return}
+            let index=min(ids.count-1,max(0,proposed))
+            doubleValue=Double(index)
+            pick?(ids[index])
+            needsDisplay=true
+        }
+        @objc func changed(){move(Int(doubleValue.rounded()))}
+        override func mouseDown(with event:NSEvent) {
+            guard isEnabled else{return}
+            window?.makeFirstResponder(self)
+            drag=(event.locationInWindow.y,integerValue)
+        }
+        override func mouseDragged(with event:NSEvent) {
+            guard let drag else{return}
+            move(drag.index+Int((event.locationInWindow.y-drag.y)/12))
+        }
+        override func mouseUp(with event:NSEvent){drag=nil}
+        override func cancelOperation(_ sender:Any?){
+            if let drag {move(drag.index)}
+            drag=nil
+        }
+        override func resignFirstResponder()->Bool {drag=nil;return super.resignFirstResponder()}
+        override func keyDown(with event:NSEvent) {
+            switch event.keyCode {
+            case 53:cancelOperation(nil)
+            case 123,125:move(integerValue-1)
+            case 124,126:move(integerValue+1)
+            case 115:move(0)
+            case 119:move(ids.count-1)
+            default:super.keyDown(with:event)
+            }
+        }
     }
 }

@@ -47,6 +47,8 @@ public:
         input.prepare();output.prepare();
         reset();
     }
+    unsigned activeGeneration() const {return reading.generation;}
+    unsigned generation() const { return request.load(std::memory_order_relaxed); }
     bool begin(){
         const unsigned id=request.load(std::memory_order_relaxed);
         if(!(id&1))return false;
@@ -93,6 +95,39 @@ public:
         if(value.generation!=request.load() || !(value.generation&1))return false;
         out=value;
         interval.fetch_add(1);
+        return true;
+    }
+};
+
+// Independent consumer for the signal path. The Personal inspector can read
+// StereoLevels concurrently without shortening these peak windows.
+class PathLevels {
+    Latest<PathReading> snapshots;
+    std::atomic<unsigned> interval{0};
+    unsigned current=0;
+public:
+    PathReading peaks{};
+    void begin(unsigned generation,bool dry){
+        unsigned tick=interval.load(std::memory_order_relaxed);
+        if(tick!=current || generation!=peaks.generation || dry!=peaks.dry){
+            peaks={};
+            peaks.gain=1;
+            peaks.generation=generation;
+            peaks.dry=dry;
+            current=tick;
+        }
+    }
+    static void add(PathPair &p,double l,double r){
+        p.left=std::max(p.left,std::abs(l));
+        p.right=std::max(p.right,std::abs(r));
+    }
+    void publish(){snapshots.publish(peaks);}
+    bool read(PathReading &out,unsigned generation){
+        if(!snapshots.take())return false;
+        auto &value=snapshots.value();
+        if(!(generation&1) || value.generation!=generation)return false;
+        out=value;
+        interval.fetch_add(1,std::memory_order_relaxed);
         return true;
     }
 };

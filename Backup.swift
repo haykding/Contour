@@ -19,7 +19,7 @@ struct TuningBackup: Codable {
         "adaptiveMatch", "extraHeadroom", "limiterEnabled", "truePeak", "limiterCeiling"
     ]
     static let invalid = PresetError("Invalid or unsupported tuning data. Your library was left in place.")
-    static func capture(_ model: Model) throws -> Self {
+    @MainActor static func capture(_ model: Model) throws -> Self {
         guard model.transaction == nil, model.scrollingField == nil else {
             throw PresetError("Finish or cancel the current edit before making a backup.")
         }
@@ -98,9 +98,9 @@ struct TuningBackup: Codable {
     #if QA
     static var simulateWriteFailure = false
     #endif
-    static func replace(_ model: Model, with incoming: Self?, safety: URL) throws {
+    @MainActor static func replace(_ model: Model, with incoming: Self?, safety: URL) throws {
         guard !model.showingToneShape, !model.live, model.audition == nil, model.transaction == nil, model.scrollingField == nil,
-              !model.calibrating, !model.editingFit, model.toneDialog == nil, !model.naming, model.library == nil else {
+              !model.calibrating, !model.editingFit, model.toneDialog == nil, !model.naming else {
             throw PresetError("Finish editing and turn off Live EQ before replacing tunings.")
         }
         try incoming?.validate()

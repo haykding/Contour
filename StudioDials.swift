@@ -5,7 +5,7 @@ private typealias RotaryState<Value> = SwiftUI.State<Value>
 
 /// A stable address for an edit. An outstanding mouse or field callback must
 /// never write through to another route, A/B side or Personal EQ layout.
-private struct DialTarget: Hashable {
+@MainActor struct DialTarget: Hashable {
     let slot: EditKey
     let five: Bool
     let index: Int
@@ -58,7 +58,7 @@ struct StudioDials: View {
             HStack(spacing: 0) {
                 ForEach(indices, id: \.self) { index in
                     let target = DialTarget(m,index)
-                    StudioDialChannel(m: m, p: p, target: target, height: geometry.size.height)
+                    StudioDialChannel(m: m, p: p, target: target, height: geometry.size.height, narrow:geometry.size.width/CGFloat(indices.count)<120)
                         .id(target)
                         .disabled(!target.available(m))
                         .overlay(alignment: .leading) {
@@ -77,6 +77,7 @@ private struct StudioDialChannel: View {
     let p: StudioPalette
     let target: DialTarget
     let height: CGFloat
+    let narrow:Bool
     @RotaryState private var details = false
     @RotaryState private var hovering = false
 
@@ -144,7 +145,7 @@ private struct StudioDialChannel: View {
                 .frame(width: 20, height: 20)
                 .background(p.panel, in: Circle())
                 .overlay(Circle().strokeBorder(p.soft.opacity(0.4)))
-                .frame(width: 25, height: 26).contentShape(Rectangle())
+                .frame(width: narrow ? 21:25, height: 26).contentShape(Rectangle())
         }
         .buttonStyle(.plain).disabled(gain * direction >= 9)
         .accessibilityLabel((direction > 0 ? "Raise " : "Lower ") + name + " gain")
@@ -154,20 +155,20 @@ private struct StudioDialChannel: View {
     var body: some View {
         let band = target.band(m)
         let compact = height < 148
-        let freq = band.hz >= 1000 ? String(format: "%.3g kHz", band.hz / 1000) : String(format: "%.3g Hz", band.hz)
+        let freq = band.hz >= 1000 ? studioText("%.3g kHz", band.hz / 1000) : studioText("%.3g Hz", band.hz)
         let number = target.five ? i + 1 : i / 2 + 1
-        let gain = band.gain == 0 ? "0.0" : String(format: abs(band.gain * 10 - (band.gain * 10).rounded()) < 0.001 ? "%+.1f" : "%+.2f", band.gain).replacingOccurrences(of: "-", with: "−")
+        let gain = band.gain == 0 ? studioText("%.1f",0.0) : studioText( abs(band.gain * 10 - (band.gain * 10).rounded()) < 0.001 ? "%+.1f" : "%+.2f", band.gain).replacingOccurrences(of: "-", with: "−")
         return VStack(spacing: 0) {
             Button(action: editBand) {
                 VStack(spacing: 2) {
                     HStack(spacing: 5) {
-                        Text(String(format: "%02d", number)).font(.system(size: 11, design: .monospaced)).foregroundStyle(selected ? p.accent : p.soft)
+                        Text(studioText("%02d", number)).font(.system(size: 11, design: .monospaced)).foregroundStyle(selected ? p.accent : p.soft)
                         Text(name).font(.system(size: compact ? 12 : 14, weight: .semibold)).strikethrough(muted)
                         if muted { Image(systemName: "speaker.slash.fill").font(.caption) }
-                        if compact { Text(freq).font(.system(size: 10, design: .monospaced)).foregroundStyle(p.soft) }
+                        if compact && !narrow { Text(freq).font(.system(size: 10, design: .monospaced)).foregroundStyle(p.soft) }
                     }
-                    if !compact { Text(freq).font(.system(size: 12, design: .monospaced)).foregroundStyle(p.soft) }
-                }.lineLimit(1).frame(maxWidth: .infinity).contentShape(Rectangle())
+                    if !compact || narrow { Text(freq).font(.system(size: 12, design: .monospaced)).foregroundStyle(p.soft) }
+                }.lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity).contentShape(Rectangle())
             }
             .buttonStyle(.plain).accessibilityLabel("Edit "+name+", "+freq)
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -181,11 +182,11 @@ private struct StudioDialChannel: View {
                 step(-1, gain: band.gain)
                 Button(action: editBand) {
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(gain).font(.system(size: height > 184 ? 21 : 17, weight: .semibold)).monospacedDigit()
+                        Text(gain).font(.system(size: narrow ? 15 : height > 184 ? 21 : 17, weight: .semibold)).monospacedDigit()
                         Text("dB").font(.system(size: 11, weight: .medium))
                     }
                     .foregroundStyle(selected ? p.accent : p.ink)
-                    .lineLimit(1).minimumScaleFactor(0.8).frame(minWidth: 62, minHeight: 25)
+                    .lineLimit(1).minimumScaleFactor(0.8).frame(minWidth: 43, minHeight: 25)
                 }
                 .buttonStyle(.plain).accessibilityLabel("Type "+name+" gain").accessibilityValue(gain+" dB")
                 step(1, gain: band.gain)
@@ -374,7 +375,7 @@ struct StudioRotary: NSViewRepresentable {
             setGain(doubleValue + (delta > 0 ? 1 : -1) * (fine ? 0.01 : 0.1))
             wheelTimer?.invalidate()
             wheelTimer = Timer.scheduledTimer(withTimeInterval: event.phase.isEmpty ? 0.28 : 0.75, repeats: false) { [weak self] _ in
-                self?.end(cancel: false)
+                MainActor.assumeIsolated { self?.end(cancel: false) }
             }
         }
 
@@ -418,6 +419,10 @@ struct StudioRotary: NSViewRepresentable {
 
         override func draw(_ dirtyRect: NSRect) {
             guard let p = palette, let c = NSGraphicsContext.current?.cgContext else { return }
+            Self.render(c, bounds:bounds, palette:p, position:doubleValue/maxValue, selected:selected, labels:true)
+        }
+
+        static func render(_ c:CGContext,bounds:CGRect,palette p:StudioPalette,position:Double,selected:Bool,labels:Bool) {
             let scale = min(bounds.width / 140, bounds.height / 132)
             guard scale > 0 else { return }
             c.saveGState()
@@ -426,7 +431,7 @@ struct StudioRotary: NSViewRepresentable {
             c.scaleBy(x: scale, y: scale)
             let sweep = CGFloat.pi * 0.76
             let zero = -CGFloat.pi / 2
-            let angle = CGFloat(doubleValue / maxValue) * sweep
+            let angle = CGFloat(position) * sweep
             c.setLineCap(.round)
             c.interpolationQuality = .high
             c.draw(Self.plate(p), in: CGRect(x: -70,y: -69,width: 140,height: 132))
@@ -436,7 +441,7 @@ struct StudioRotary: NSViewRepresentable {
                 c.addArc(center: .zero, radius: 52, startAngle: zero, endAngle: zero+angle, clockwise: angle < 0)
                 c.strokePath()
             }
-            if scale >= 0.68 {
+            if labels && scale >= 0.68 {
                 let attrs: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor(p.soft), .font: NSFont.monospacedDigitSystemFont(ofSize: max(10,10/scale), weight: .medium)]
                 for (x,label) in [(-47.0,"−9"),(47.0,"+9")] {
                     let text = NSAttributedString(string:label,attributes:attrs)
@@ -488,5 +493,236 @@ struct StudioRotary: NSViewRepresentable {
             }
             return c.makeImage()!
         }()
+    }
+}
+
+// Studio.html mixDefs. Values are expressed in the existing profile's units.
+enum MixAxis:String,CaseIterable {
+    case tilt="Tilt",pivot="Pivot",contrast="Contrast",feed="Feed",cutoff="Cutoff",delay="Delay"
+    var spec:(range:ClosedRange<Double>,step:Double,home:Double,format:String) {
+        switch self {
+        case .tilt: (-1.5...1.5,0.1,0,"%.1f dB/oct")
+        case .pivot: (200...4000,50,1000,"%.0f Hz")
+        case .contrast: (-6...6,0.1,0,"%.1f dB")
+        case .feed: (1...30,1,15,"%.0f%%")
+        case .cutoff: (300...1500,50,700,"%.0f Hz")
+        case .delay: (0...0.5,0.01,0.25,"%.2f ms")
+        }
+    }
+    var cross:Bool { self == .feed || self == .cutoff || self == .delay }
+    func value(_ profile:Profile)->Double {
+        switch self {
+        case .tilt: profile.toneSettings.shape.tilt
+        case .pivot: profile.toneSettings.shape.pivot
+        case .contrast: profile.toneSettings.shape.contrast
+        case .feed: profile.headphoneMix.percent
+        case .cutoff: profile.headphoneMix.cutoff
+        case .delay: profile.headphoneMix.delay
+        }
+    }
+    @MainActor func set(_ input:Double,on m:Model) {
+        guard input.isFinite, !cross || m.profile.headphoneMix.enabled else{return}
+        let rounded=((input/spec.step).rounded()*spec.step*100).rounded()/100
+        let v=min(spec.range.upperBound,max(spec.range.lowerBound,rounded))
+        guard v != value(m.profile) else{return}
+        var tone=m.profile.toneSettings
+        switch self {
+        case .tilt: tone.shape.tilt=v
+        case .pivot: tone.shape.pivot=v
+        case .contrast: tone.shape.contrast=v
+        case .feed: m.profile.headphoneMix.percent=v
+        case .cutoff: m.profile.headphoneMix.cutoff=v
+        case .delay: m.profile.headphoneMix.delay=v
+        }
+        if !cross {tone.bypass=false;m.profile.toneSettings=tone;m.showSum=true}
+    }
+}
+
+struct StudioMixPanel:View {
+    @ObservedObject var m:Model
+    let p:StudioPalette
+    @RotaryState private var help=false
+    var body:some View {
+        GeometryReader { geo in
+            let small=geo.size.width<310
+            let short=geo.size.height<405
+            let gap:CGFloat=short ? 8:18
+            let diameter=min(small ? 80.0:96.0,max(46,(geo.size.height-192-4*gap)/2))
+            VStack(spacing:gap) {
+                HStack(spacing:5) {
+                    Text("Personal tone").font(.system(size:small ? 16:19,weight:.bold)).tracking(-0.5)
+                    Button {help.toggle()} label:{Image(systemName:"info.circle")}
+                        .buttonStyle(.plain).foregroundStyle(p.soft).accessibilityLabel("Personal tone help")
+                        .popover(isPresented:$help){
+                            VStack(alignment:.leading,spacing:10){
+                                Text("Tilt changes warmth and brightness around Pivot. Contrast adjusts bass and treble together.")
+                                Text("Crossfeed blends low frequencies between ears. It stays out of graphs and exports.")
+                                Text("Drag vertically or use arrow keys. Shift slows a drag. Double-click to reset. Escape cancels a drag.")
+                            }.frame(width:270).lineLimit(nil).fixedSize(horizontal:false,vertical:true).padding().background(p.panel).foregroundStyle(p.ink)
+                        }
+                    Spacer(minLength:0)
+                    Button("Reset tone"){m.edit("Reset tone"){m.profile.toneSettings.shape=ToneShape()}}
+                }
+                row([.tilt,.pivot,.contrast],diameter,small)
+                p.line.frame(height:1)
+                HStack {
+                    Toggle("Crossfeed",isOn:Binding(get:{m.profile.headphoneMix.enabled},set:{v in
+                        m.edit("Crossfeed"){m.profile.headphoneMix.enabled=v}
+                    })).toggleStyle(StudioSwitch(p:p))
+                    Spacer()
+                    Button("Reset"){m.edit("Reset crossfeed"){m.profile.headphoneMix=HeadphoneMix()}}
+                        .accessibilityLabel("Reset crossfeed")
+                }
+                row([.feed,.cutoff,.delay],diameter,small)
+                    .disabled(!m.profile.headphoneMix.enabled).opacity(m.profile.headphoneMix.enabled ? 1:0.65)
+            }
+            .buttonStyle(StudioKey(p:p,small:true))
+            .padding(.horizontal,small ? 12:18).padding(.top,short ? 9:18)
+            .disabled(m.soloID != nil || m.listening || m.audition != nil)
+        }
+    }
+    private func row(_ axes:[MixAxis],_ size:CGFloat,_ small:Bool)->some View {
+        HStack(spacing:5) {
+            ForEach(axes,id:\.self){axis in
+                MixTile(m:m,p:p,axis:axis,size:size,small:small).id(m.key(m.usingB))
+            }
+        }.padding(.horizontal,-5)
+    }
+}
+
+private struct MixTile:View {
+    @ObservedObject var m:Model
+    let p:StudioPalette
+    let axis:MixAxis
+    let size:CGFloat
+    let small:Bool
+    @RotaryState private var hover=false
+    @RotaryState private var focused=false
+    var body:some View {
+        let v=axis.value(m.profile)
+        VStack(spacing:2) {
+            Text(axis.rawValue).accessibilityHidden(true)
+            MixRotary(m:m,p:p,axis:axis,value:v,focused:$focused)
+                .frame(maxWidth:size,maxHeight:size).frame(height:size)
+                .help("Drag up or down · Arrow keys · Double-click to reset")
+            Text(studioText(axis.spec.format,v)).monospacedDigit()
+                .foregroundStyle(hover || focused ? p.accent:p.ink).accessibilityHidden(true)
+        }.font(.system(size:small ? 11:13,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.85)
+            .frame(maxWidth:.infinity).onHover{hover=$0}
+    }
+}
+
+struct MixRotary:NSViewRepresentable {
+    let m:Model
+    let p:StudioPalette
+    let axis:MixAxis
+    let value:Double
+    @Binding var focused:Bool
+    func makeNSView(context:Context)->Control {
+        let v=Control()
+        v.axis=axis
+        v.minValue=axis.spec.range.lowerBound
+        v.maxValue=axis.spec.range.upperBound
+        v.target=v
+        v.action = #selector(Control.changed)
+        v.focusRingType = .exterior
+        v.setAccessibilityLabel(axis.rawValue)
+        return v
+    }
+    func updateNSView(_ v:Control,context:Context) {
+        v.model=m;v.palette=p;v.owner=m.key(m.usingB)
+        v.focus=$focused
+        v.isEnabled=context.environment.isEnabled
+        v.doubleValue=value
+        v.setAccessibilityValueDescription(studioText(axis.spec.format,value))
+        v.needsDisplay=true
+    }
+    static func dismantleNSView(_ v:Control,coordinator:()) {
+        v.focus=nil;v.end(true);v.model=nil
+    }
+    final class Control:NSSlider {
+        weak var model:Model?
+        var palette:StudioPalette?
+        var axis=MixAxis.tilt
+        var owner:EditKey?
+        var focus:Binding<Bool>?
+        private var drag:(y:CGFloat,start:Double)?
+        private var name:String {axis.rawValue+" adjustment"}
+        private var valid:Bool {
+            guard let m=model else{return false}
+            return isEnabled && !m.listening && m.audition==nil && m.soloID==nil &&
+                m.key(m.usingB)==owner && (!axis.cross || m.profile.headphoneMix.enabled)
+        }
+        override var isFlipped:Bool {true}
+        override var acceptsFirstResponder:Bool {isEnabled}
+        override var intrinsicContentSize:NSSize {NSSize(width:NSView.noIntrinsicMetric,height:NSView.noIntrinsicMetric)}
+        override func draw(_ dirtyRect:NSRect) {
+            guard let p=palette,let c=NSGraphicsContext.current?.cgContext else{return}
+            StudioRotary.Control.render(c,bounds:bounds,palette:p,position:2*(doubleValue-minValue)/(maxValue-minValue)-1,selected:isEnabled,labels:false)
+        }
+        override func resetCursorRects(){if isEnabled {addCursorRect(bounds,cursor:.resizeUpDown)}}
+        override func becomeFirstResponder()->Bool {
+            let ok=super.becomeFirstResponder()
+            if ok {focus?.wrappedValue=true}
+            return ok
+        }
+        override func resignFirstResponder()->Bool {
+            end(true);focus?.wrappedValue=false
+            return super.resignFirstResponder()
+        }
+        override func viewWillMove(toWindow newWindow:NSWindow?) {
+            NotificationCenter.default.removeObserver(self,name:NSWindow.didResignKeyNotification,object:window)
+            if let newWindow {
+                NotificationCenter.default.addObserver(self,selector:#selector(interrupted),name:NSWindow.didResignKeyNotification,object:newWindow)
+            } else {end(true)}
+            super.viewWillMove(toWindow:newWindow)
+        }
+        @objc private func interrupted(){end(true)}
+        override func cancelOperation(_ sender:Any?){end(true)}
+        private func apply(_ value:Double) {
+            guard let m=model,valid else{return}
+            if drag != nil {
+                guard m.transaction?.name==name else{return}
+                axis.set(value,on:m)
+            } else if m.transaction==nil {
+                m.edit(name){axis.set(value,on:m)}
+            }
+            doubleValue=axis.value(m.profile)
+            needsDisplay=true
+        }
+        @objc func changed(){apply(doubleValue)}
+        func end(_ cancel:Bool) {
+            guard drag != nil else{return}
+            drag=nil
+            guard let m=model,m.transaction?.name==name,m.key(m.usingB)==owner else{return}
+            if cancel || !valid {m.cancelEdit()} else {m.finishEdit()}
+            doubleValue=axis.value(m.profile)
+            needsDisplay=true
+        }
+        override func mouseDown(with event:NSEvent) {
+            guard valid,let m=model,m.transaction==nil else{return}
+            window?.makeFirstResponder(self)
+            if event.clickCount>1 {apply(axis.spec.home);return}
+            m.beginEdit(name)
+            drag=(event.locationInWindow.y,axis.value(m.profile))
+        }
+        override func mouseDragged(with event:NSEvent) {
+            guard let drag else{return}
+            let scale:Double=event.modifierFlags.contains(.shift) ? 600:150
+            apply(drag.start+(event.locationInWindow.y-drag.y)*(maxValue-minValue)/scale)
+        }
+        override func mouseUp(with event:NSEvent){mouseDragged(with:event);end(false)}
+        override func keyDown(with event:NSEvent) {
+            if event.keyCode==53 {end(true);return}
+            guard valid,drag==nil,let m=model else{return}
+            let v=axis.value(m.profile)
+            switch event.keyCode {
+            case 123,125:apply(v-axis.spec.step)
+            case 124,126:apply(v+axis.spec.step)
+            case 115:apply(axis.spec.home)
+            case 119:apply(maxValue)
+            default:super.keyDown(with:event)
+            }
+        }
     }
 }

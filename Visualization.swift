@@ -14,10 +14,16 @@ struct PlotScale:Equatable {
 struct SpectrumView:NSViewRepresentable {
     let rate:Double
     let top:Double
+    @ObservedObject private var graphRefresh=GraphRefresh.shared
+    @Environment(\.accessibilityReduceMotion) private var reduced
     final class Trace:NSView {
         override var isFlipped:Bool {true}
         let shape=CAShapeLayer()
-        var timer:Timer?
+        var reduced=false {didSet {if reading && oldValue != reduced {SpectrumReader.shared.schedule()}}}
+        private var lastFrame:Double?
+        func due(_ now:Double)->Bool {
+            !reduced || lastFrame.map{now-$0 >= 0.95} ?? true
+        }
         var rate=44100.0,top=22006.0
         var bins=[Float](repeating:-100,count:320)
         var levels=[Float](repeating:-100,count:320)
@@ -27,6 +33,7 @@ struct SpectrumView:NSViewRepresentable {
             reading=enabled
             SpectrumReader.shared.setTrace(self,enabled)
             if !enabled {
+                lastFrame=nil
                 shape.path=nil
                 levels=Array(repeating:-100,count:bins.count)
             }
@@ -34,7 +41,6 @@ struct SpectrumView:NSViewRepresentable {
         override func viewDidMoveToWindow(){
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self,name:NSWindow.didChangeOcclusionStateNotification,object:nil)
-            timer?.invalidate()
             guard let window else {active(false);return}
             NotificationCenter.default.addObserver(self,selector:#selector(visibilityChanged),name:NSWindow.didChangeOcclusionStateNotification,object:window)
             wantsLayer=true
@@ -42,26 +48,21 @@ struct SpectrumView:NSViewRepresentable {
             shape.strokeColor=NSColor.systemTeal.withAlphaComponent(0.55).cgColor
             shape.lineWidth=1
             if shape.superlayer == nil {layer?.addSublayer(shape)}
-            let clock=Timer(timeInterval:1/24,target:self,selector:#selector(refresh),userInfo:nil,repeats:true)
-            timer=clock
-            RunLoop.main.add(clock,forMode:.common)
             visibilityChanged()
         }
+        override func viewDidHide(){super.viewDidHide();active(false)}
+        override func viewDidUnhide(){super.viewDidUnhide();visibilityChanged()}
         @objc func visibilityChanged(){
-            let visible=window?.occlusionState.contains(.visible)==true
-            timer?.fireDate=visible ? .now:.distantFuture
-            active(visible)
-        }
-        @objc func refresh(){
             active(window?.occlusionState.contains(.visible)==true && !isHiddenOrHasHiddenAncestor)
-            guard reading, bounds.width>0, bounds.height>0 else {return}
-            SpectrumReader.shared.refresh(from:self)
         }
-        func drawBins(){
+        func drawBins(_ now:Double=ProcessInfo.processInfo.systemUptime){
+            // Preserve the original 36 dB/s decay at any display cadence.
+            let decay=Float(36*max(0,now-(lastFrame ?? now)))
+            lastFrame=now
             let path=CGMutablePath()
             path.move(to:CGPoint(x:0,y:bounds.height+2))
             for i in bins.indices {
-                levels[i]=max(bins[i],levels[i]-1.5)
+                levels[i]=max(bins[i],levels[i]-decay)
             }
             // Smooth adjacent display bins only. The FFT and meter taps stay untouched.
             for i in levels.indices {
@@ -78,9 +79,8 @@ struct SpectrumView:NSViewRepresentable {
         }
     }
     func makeNSView(context:Context)->Trace {Trace()}
-    func updateNSView(_ view:Trace,context:Context){view.rate=rate;view.top=top}
+    func updateNSView(_ view:Trace,context:Context){view.rate=rate;view.top=top;view.reduced=graphRefresh.slow(reduced)}
     static func dismantleNSView(_ view:Trace,coordinator:()){
-        view.timer?.invalidate()
         view.active(false)
     }
 }
@@ -161,7 +161,7 @@ enum GraphCurve:String,CaseIterable {
         case .combined:return mint
         }
     }
-    var flag:ReferenceWritableKeyPath<Model,Bool>{
+    @MainActor var flag:ReferenceWritableKeyPath<Model,Bool>{
         switch self {
         case .target:return \.showTarget
         case .predicted:return \.showPrediction
@@ -171,53 +171,13 @@ enum GraphCurve:String,CaseIterable {
     }
 }
 
-struct GraphHeader:View {
-    @ObservedObject var m:Model
-    var body:some View {
-        HStack(spacing:12){
-            Button(action:m.openLibrary){
-                HStack(spacing:7){
-                    Image(systemName:"headphones").foregroundStyle(mint)
-                    Text(Headphones.item(m.profile.headphoneID)?.model ?? "Sennheiser HD 660S2")
-                        .font(.headline).lineLimit(1).truncationMode(.middle)
-                    Image(systemName:"chevron.down").font(.caption).foregroundStyle(.secondary)
-                }
-            }.buttonStyle(.plain).help(m.measurementHelp+" · Headphone presets (⇧⌘H)")
-            Button("Calibrate"){m.openCalibration(.sources)}
-                .disabled(m.samples.isEmpty || m.soloID != nil)
-                .help("Compare sources, design a target and preview correction")
-            if m.isFlat {
-                Button{m.switchFlat()}label:{Image(systemName:"arrow.uturn.backward")}
-                    .help("Restore previous tuning").accessibilityLabel("Restore previous")
-            } else {
-                Button("Auto Flat"){m.switchFlat()}.disabled(m.samples.isEmpty)
-                    .help("Fit this measurement to a target")
-            }
-            Spacer(minLength:0)
-            if m.showPrediction && !m.samples.isEmpty {
-                Text(String(format:"RMS %.2f dB",m.rms)).monospacedDigit().foregroundStyle(.secondary)
-                    .help("Predicted deviation from the applied target before preamp")
-            }
-            if m.excess>0.05 {
-                Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    .help(String(format:"Possible clipping by %.1f dB. Recommended preamp %.1f dB.",m.excess,m.recommendedTrim))
-            }
-            Button{m.preampOpen.toggle()}label:{
-                HStack(spacing:6){
-                    Text(m.profile.auto ? "Auto":"Manual").foregroundStyle(.secondary)
-                    Text(String(format:"%+.1f dB",m.preamp)).monospacedDigit().foregroundStyle(mint)
-                    Image(systemName:"chevron.down").font(.caption)
-                }
-            }.help("Preamp and effective gain").accessibilityLabel("Preamp")
-                .popover(isPresented:$m.preampOpen){PreampEditor(m:m)}
-        }.padding(.horizontal,18).frame(height:32)
-    }
-}
-
 struct PreampEditor:View {
     @ObservedObject var m:Model
+    static func decibels(_ value:Double,locale:Locale = .current)->String {
+        value.formatted(.number.locale(locale).precision(.fractionLength(2)).sign(strategy:.always())) + " dB"
+    }
     func row(_ title:String,_ value:Double)->some View {
-        HStack{Text(title);Spacer();Text(String(format:"%+.2f dB",value)).monospacedDigit()}
+        HStack{Text(title);Spacer();Text(Self.decibels(value)).monospacedDigit()}
     }
     var studio:StudioPalette? = nil
     @ViewBuilder var body:some View {
@@ -227,8 +187,8 @@ struct PreampEditor:View {
         VStack(alignment:.leading,spacing:12){
             Text("Preamp").font(.headline)
             Group {
-                if let studio { StudioChoice(p:studio,name:"Mode",labels:["Automatic","Manual"],first:Binding(get:{m.profile.auto},set:m.setAutomaticPreamp)) }
-                else { Picker("Mode",selection:Binding(get:{m.profile.auto},set:m.setAutomaticPreamp)){
+                if let studio { StudioChoice(p:studio,name:"Mode",labels:["Automatic","Manual"],first:Binding(get:{m.profile.auto},set:{m.setAutomaticPreamp($0)})) }
+                else { Picker("Mode",selection:Binding(get:{m.profile.auto},set:{m.setAutomaticPreamp($0)})){
                 Text("Automatic").tag(true)
                 Text("Manual").tag(false)
             }.pickerStyle(.segmented).labelsHidden() }
@@ -261,6 +221,8 @@ struct PreampEditor:View {
     }
 }
 
+#if QA
+// Component regression fixtures only. Studio uses its own layers and path meters.
 // Sample modifiers at mouse-down, before SwiftUI schedules a button action.
 // Retain the normal NSButton path for keyboard and accessibility presses.
 struct LegendControl:NSViewRepresentable {
@@ -381,6 +343,8 @@ struct PlotTools:View {
 
 // The meter refreshes its own small view without invalidating the EQ graph.
 struct StereoMeterView:NSViewRepresentable {
+    @ObservedObject private var graphRefresh=GraphRefresh.shared
+    @Environment(\.accessibilityReduceMotion) private var reduced
     let live:Bool
     let pre:Bool
     let reduction:Bool
@@ -405,14 +369,31 @@ struct StereoMeterView:NSViewRepresentable {
         var left=Strip(),right=Strip(),gain=0.0
         private var live=false,pre=false,reduction=false
         private var timer:Timer?
+        var reduced=false {
+            didSet {
+                guard reduced != oldValue else {return}
+                timer?.invalidate();timer=nil
+                schedule()
+            }
+        }
         private var last=0.0
         private var generation:UInt32?
         override var isFlipped:Bool {true}
         override var acceptsFirstResponder:Bool {true}
         override func viewDidMoveToWindow(){
             super.viewDidMoveToWindow()
+            let center=NotificationCenter.default
+            center.removeObserver(self,name:NSWindow.didChangeOcclusionStateNotification,object:nil)
+            if let window {
+                center.addObserver(self,selector:#selector(schedule),name:NSWindow.didChangeOcclusionStateNotification,object:window)
+            }
             schedule()
         }
+        override func viewDidHide(){super.viewDidHide();schedule()}
+        override func viewDidUnhide(){super.viewDidUnhide();schedule()}
+        #if QA
+        var polling:Bool {timer?.isValid == true}
+        #endif
         func configure(_ active:Bool,_ before:Bool,_ gr:Bool){
             guard active != live || before != pre || gr != reduction else {return}
             if active != live || before != pre {clear()}
@@ -420,10 +401,13 @@ struct StereoMeterView:NSViewRepresentable {
             schedule()
             needsDisplay=true
         }
-        private func schedule(){
-            timer?.invalidate();timer=nil
-            guard window != nil && live else {return}
-            let clock=Timer(timeInterval:1.0/30,target:self,selector:#selector(refresh),userInfo:nil,repeats:true)
+        @objc private func schedule(){
+            guard live, window?.occlusionState.contains(.visible)==true, !isHiddenOrHasHiddenAncestor else {
+                timer?.invalidate();timer=nil
+                return
+            }
+            guard timer == nil else {return}
+            let clock=Timer(timeInterval:reduced ? 0.25:1.0/60,target:self,selector:#selector(refresh),userInfo:nil,repeats:true)
             RunLoop.main.add(clock,forMode:.common)
             timer=clock
         }
@@ -522,6 +506,7 @@ struct StereoMeterView:NSViewRepresentable {
         return display
     }
     func updateNSView(_ display:Display,context:Context){
+        display.reduced=graphRefresh.slow(reduced)
         display.configure(live,pre,reduction)
     }
     static func dismantleNSView(_ display:Display,coordinator:()){display.configure(false,false,false)}
@@ -529,75 +514,7 @@ struct StereoMeterView:NSViewRepresentable {
 
 // Place shelves at their half-gain midpoint so the handle follows the curve.
 let toneColors:[Color]=[mint,.cyan,.orange,.pink,Color(red:0.74,green:0.68,blue:1)]
-extension PlotScale {
-    func tonePoint(_ b:Band)->CGPoint {
-        CGPoint(x:rect.minX+rect.width*log(b.hz/10)/log(top/10),
-                y:rect.minY+rect.height*axis.position(b.kind==0 ? b.gain:b.gain/2))
-    }
-    func toneHit(_ point:CGPoint,_ m:Model)->Int? {
-        var best:Int?,distance=16.0
-        for i in 0..<5 {
-            guard let b=m.toneBand(i) else {continue}
-            let p=tonePoint(b),d=hypot(p.x-point.x,p.y-point.y)
-            if d<distance || (i==m.selectedTone && d<=distance+1 && d<12) {
-                best=i
-                distance=d
-            }
-        }
-        return best
-    }
-    func drawTones(_ context:GraphicsContext,_ m:Model,_ focus:Int?){
-        var ctx=context
-        ctx.clip(to:Path(rect))
-        var slots=(0..<5).compactMap{i in m.toneBand(i).map{(i,$0)}}
-        if let j=slots.firstIndex(where:{$0.0==focus}) {slots.append(slots.remove(at:j))}
-        for (i,b) in slots where b.gain != 0 && !m.profile.toneSettings.muted(i) {
-            let filter=b.filter(m.rate),color=toneColors[i]
-            var line=Path()
-            for (j,hz) in m.frequencies.enumerated(){
-                let p=CGPoint(x:rect.minX+rect.width*log(hz/10)/log(top/10),
-                              y:rect.minY+rect.height*axis.position(response(filter,hz,m.rate)))
-                if j==0 {line.move(to:p)} else {line.addLine(to:p)}
-            }
-            ctx.stroke(line,with:.color(color.opacity(i==focus ? 1:0.8)),lineWidth:i==focus ? 2.6:1.6)
-            let zero=rect.minY+rect.height*axis.position(0)
-            guard let last=line.currentPoint else {continue}
-            line.addLine(to:CGPoint(x:last.x,y:zero))
-            line.addLine(to:CGPoint(x:rect.minX,y:zero))
-            line.closeSubpath()
-            ctx.fill(line,with:.color(color.opacity(i==focus ? 0.22:0.10)))
-        }
-        ctx=context
-        for (i,b) in slots {
-            let p=tonePoint(b)
-            let circle=Path(ellipseIn:CGRect(x:p.x-10,y:p.y-10,width:20,height:20))
-            ctx.stroke(circle,with:.color(i==focus ? .white:.black),lineWidth:i==focus ? 4:2)
-            ctx.fill(circle,with:.color(m.profile.toneSettings.muted(i) ? .gray:toneColors[i]))
-            ctx.draw(Text(String(m.toneName(i).prefix(1))).font(.system(size:11,weight:.bold)).foregroundColor(.black),at:p)
-        }
-    }
-}
-
-struct ToneGesture {
-    let index:Int,band:Band,start:CGPoint,scale:PlotScale,five:Bool,flags:NSEvent.ModifierFlags
-    func apply(_ point:CGPoint,_ m:Model){
-        let t=m.profile.toneSettings
-        guard m.toneCurvesActive,t.usePersonal==five else {return}
-        let dx=point.x-start.x,dy=point.y-start.y
-        var b=band
-        if five && flags.contains(.option) {
-            b.q=min(10,max(0.1,(band.q*pow(2,-dy/48)*1000).rounded()/1000))
-        } else {
-            let delta=(scale.db(point.y)-scale.db(start.y))*(band.kind==0 ? 1:2)
-            b.gain=min(9,max(-9,((band.gain+delta)*10).rounded()/10))
-            if !flags.contains(.shift) && (five || index==2) {
-                let hz=band.hz*pow(scale.top/10,dx/scale.rect.width)
-                b.hz=min(five ? 20000:4000,max(five ? 20:200,hz.rounded()))
-            }
-        }
-        m.replaceTone(index,b)
-    }
-}
+#endif
 
 final class ToneDialog:ObservableObject,Identifiable {
     let id:Int
@@ -618,7 +535,7 @@ extension Model {
         else {t.treble=b.gain}
         if t != profile.toneSettings {profile.toneSettings=t}
     }
-    func previewFromMenu(_ i:Int){
+    func previewFromMenu(_ i:Int?){
         endInspect()
         guard live,!bypassed,previewInspect(i) else {return}
         let stop=DispatchWorkItem{[weak self] in self?.endInspect()}
@@ -648,109 +565,5 @@ struct ToneEditor:View {
                 }.keyboardShortcut(.defaultAction)
             }
         }.padding(20).frame(width:310)
-    }
-}
-
-extension Tracking.Surface {
-    func bandMenu(_ point:CGPoint)->NSMenu? {
-        guard let m=model,m.toneCurvesActive,let i=scale?.toneHit(point,m) else {return nil}
-        m.selectedTone=i
-        let menu=NSMenu()
-        menu.autoenablesItems=false
-        let titles=["Inspect frequency (4 seconds)","Edit band…","Reset gain","Reset band",m.profile.toneSettings.muted(i) ? "Enable band":"Disable band"]
-        for (tag,title) in titles.enumerated(){
-            if tag==2 || tag==4 {menu.addItem(.separator())}
-            let item=menu.addItem(withTitle:title,action:#selector(bandAction(_:)),keyEquivalent:"")
-            item.tag=tag
-            item.target=self
-            item.representedObject=i
-            item.isEnabled=tag != 0 || (m.live && !m.bypassed)
-            if !item.isEnabled {item.toolTip="Turn on Live EQ and exit matched bypass to inspect."}
-        }
-        return menu
-    }
-    @objc func bandAction(_ sender:NSMenuItem){
-        guard let m=model,m.toneCurvesActive,let i=sender.representedObject as? Int,var b=m.toneBand(i) else {return}
-        let five=m.profile.toneSettings.usePersonal
-        switch sender.tag {
-        case 0:m.previewFromMenu(i)
-        case 1:m.toneDialog=ToneDialog(id:i,band:b,five:five)
-        case 2:b.gain=0;m.replaceTone(i,b)
-        case 3:
-            m.edit("Reset band") {
-            if five {b=Tone().personalBands[i]}
-            else {b.gain=0;if i==2 {b.hz=1000}}
-            m.replaceTone(i,b)
-            if m.profile.toneSettings.muted(i) {m.profile.toneSettings.toggleMute(i)}
-            }
-        case 4:m.profile.toneSettings.toggleMute(i)
-        default:break
-        }
-    }
-}
-
-extension Tracking.Surface {
-    func updateHit(_ flags:NSEvent.ModifierFlags){
-        modifiers=flags
-        guard let m=model,m.toneCurvesActive,let scale else {return}
-        let next=cursorPoint.flatMap{scale.toneHit($0,m)}
-        if next != hit {
-            if hit != nil && m.hoveredTone==hit {m.hoveredTone=nil}
-            hit=next
-            if let next {
-                m.hoveredTone=next
-                if m.inspecting != nil && m.menuPreview==nil {m.previewInspect(next)}
-            }
-        }
-        if hit != nil || gesture != nil {
-            if flags.contains(.shift) || flags.contains(.option) {NSCursor.resizeUpDown.set()}
-            else {NSCursor.openHand.set()}
-        } else if cursorPoint != nil {NSCursor.arrow.set()}
-        needsDisplay=true
-    }
-
-    func drawCurveHelp()->Bool {
-        guard let m=model,m.toneCurvesActive,let scale else {return false}
-        let flags=gesture?.flags ?? modifiers
-        let five=m.profile.toneSettings.usePersonal
-        let q=five && flags.contains(.option)
-        let locked=flags.contains(.shift) && !q
-        let listening=m.inspectingTone
-        guard let i=listening ?? gesture?.index ?? hit ?? ((locked || q) ? m.selectedTone:nil),
-              let b=m.toneBand(i) else {return false}
-        let p=scale.tonePoint(b),r=scale.rect
-        if listening != nil || q {
-            // Approximate width in log frequency from the standard Q bandwidth relation.
-            let half=r.width*asinh(0.5/b.q)/log(scale.top/10)
-            let band=CGRect(x:p.x-half,y:r.minY,width:2*half,height:r.height).intersection(r)
-            if listening != nil {
-                NSColor.black.withAlphaComponent(0.57).setFill()
-                NSRect(x:r.minX,y:r.minY,width:band.minX-r.minX,height:r.height).fill()
-                NSRect(x:band.maxX,y:r.minY,width:r.maxX-band.maxX,height:r.height).fill()
-            }
-            NSColor(toneColors[i]).withAlphaComponent(0.17).setFill()
-            band.fill()
-        } else if locked {
-            let path=NSBezierPath()
-            path.move(to:CGPoint(x:p.x,y:r.minY));path.line(to:CGPoint(x:p.x,y:r.maxY))
-            NSColor.white.withAlphaComponent(0.8).setStroke()
-            path.stroke()
-        }
-        guard gesture==nil,listening==nil,hit != nil,!q,!locked else {return true}
-        let detail=String(format:"%.0f Hz    %+.1f dB    Q %.3g",b.hz,b.gain,b.q)
-        let drag=five || i==2 ? "Drag   Hz & gain     ⇧   Gain only":"Drag vertically for gain"
-        let lines=[m.toneName(i)+(m.profile.toneSettings.muted(i) ? "  ·  Disabled":""),detail,drag]
-            + (five ? ["⌥ Drag   Adjust Q"]:[]) + [m.live && !m.bypassed ? "Hold I   Inspect":"Hold I   Inspect with Live EQ","Right-click   Band options","⇧⌥ Scroll fields   Fine steps"]
-        let width=215.0,height=Double(lines.count)*16+14
-        let box=CGRect(x:p.x+width+18<bounds.maxX ? p.x+18:p.x-width-18,
-                       y:max(0,min(bounds.height-height,p.y-height/2)),width:width,height:height)
-        NSColor(white:0.08,alpha:opaqueHelp ? 1:0.96).setFill()
-        NSBezierPath(roundedRect:box,xRadius:9,yRadius:9).fill()
-        for (j,line) in lines.enumerated(){
-            let color=j==0 ? NSColor(toneColors[i]):j==1 ? NSColor.white:NSColor.lightGray
-            (line as NSString).draw(at:CGPoint(x:box.minX+10,y:box.minY+6+Double(j)*16),
-                                    withAttributes:[.font:NSFont.systemFont(ofSize:12,weight:j==0 ? .bold:.regular),.foregroundColor:color])
-        }
-        return true
     }
 }

@@ -156,22 +156,18 @@ struct CatalogTable<Row:View>:NSViewRepresentable {
         }
     }
 }
-
-struct LibraryBrowser:View {
+struct DeviceProfilePicker:View {
     @ObservedObject var search:LibrarySearch
     @ObservedObject var m:Model
-    var close:(()->Void)?=nil
-    private var theme:StudioPalette? {m.studio ? StudioPalette(dark:m.studioDark):nil}
+    let close:()->Void
+    private var theme:StudioPalette {StudioPalette(dark:m.studioDark)}
     var actionTitle="Apply preset"
-    var apply:((Profile)->Void)?=nil
-    @ViewBuilder var body:some View {
-        if let theme {content.studioPopup(theme)}
-        else {content.background(Color(white:0.085)).preferredColorScheme(.dark).tint(mint)}
-    }
+    let apply:(Profile)->Void
+    var body:some View {content.studioPopup(theme)}
     private var content:some View {
         VStack(alignment:.leading,spacing:14){
             HStack {
-                Image(systemName:"headphones").foregroundStyle(theme?.signal ?? mint).font(.title)
+                Image(systemName:"headphones").foregroundStyle(theme.signal).font(.title)
                 Text("Headphone presets").font(.title2.bold())
                 Spacer()
                 Text("\(search.matches.count) presets").foregroundStyle(.secondary)
@@ -186,13 +182,13 @@ struct LibraryBrowser:View {
             HStack(spacing:0) {
                 CatalogTable(ids:[""]+Headphones.brands,
                              selection:Binding(get:{search.brand},set:{search.brand=$0 ?? ""}),
-                             height:30,label:"Brands"){brand in
+                             height:30,label:"Brands",studio:theme){brand in
                     Text(brand.isEmpty ? "All brands (\(Headphones.brands.count))":brand)
                         .lineLimit(1).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,10)
                 }.frame(width:190)
                 Divider()
                 CatalogTable(ids:search.matches.map(\.id),selection:$search.selection,
-                             height:48,label:"Headphone presets"){id in
+                             height:48,label:"Headphone presets",studio:theme){id in
                     if let entry=Headphones.item(id) {
                         HStack {
                             VStack(alignment:.leading,spacing:4){
@@ -201,7 +197,7 @@ struct LibraryBrowser:View {
                             }
                             Spacer()
                             if entry.offset != nil {
-                                Image(systemName:"waveform.path.ecg").foregroundStyle(theme?.signal ?? mint).help("Measurement included")
+                                Image(systemName:"waveform.path.ecg").foregroundStyle(theme.signal).help("Measurement included")
                             }
                             Text(String(format:"%.1f dB",entry.preamp)).monospacedDigit().foregroundStyle(.secondary).frame(width:66,alignment:.trailing)
                         }.padding(.horizontal,10)
@@ -218,14 +214,10 @@ struct LibraryBrowser:View {
             HStack {
                 Link("AutoEq catalog",destination:URL(string:"https://github.com/jaakkopasanen/AutoEq/tree/master/results")!)
                 Spacer()
-                if let close, let apply {
                 Button("Cancel",action:close).keyboardShortcut(.cancelAction)
                 Button(actionTitle){
                     if let item=Headphones.item(search.selection){apply(item.profile)}
                 }.keyboardShortcut(.defaultAction).disabled(search.selection==nil)
-                } else {
-                LibraryActions(m:m,search:search)
-                }
             }
         }.padding(22).frame(width:760)
     }

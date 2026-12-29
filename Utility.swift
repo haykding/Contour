@@ -32,15 +32,15 @@ struct InspectKeys:NSViewRepresentable {
             for name in [NSApplication.willResignActiveNotification,NSMenu.didBeginTrackingNotification] {
                 center.addObserver(self,selector:#selector(lostFocus),name:name,object:nil)
             }
-            monitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp,.leftMouseDown,.rightMouseDown,.flagsChanged]){[weak self] event in
+            monitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp,.leftMouseDown,.rightMouseDown]){[weak self] event in
                 guard let self else {return event}
                 return self.handle(event) ? nil:event
             }
         }
         func handle(_ event:NSEvent)->Bool {
-            if event.type == .flagsChanged {
-                if window?.isKeyWindow==true {model?.curveSurface?.updateHit(event.modifierFlags)}
-                return false
+            if event.type == .keyDown,window===event.window,let model {
+                if model.studioProbe.consumeStop(event){return true}
+                if event.keyCode==kVK_Escape,let token=model.studioHold {model.endStudioHold(token);return true}
             }
             if event.type == .keyDown,event.keyCode==kVK_Escape,window===event.window {
                 if model?.transaction != nil || model?.scrollingField != nil {model?.cancelEdit();return true}
@@ -114,7 +114,7 @@ struct OutputMenu:View {
     var body:some View {
         Button("Devices…"){
             NSApp.activate(ignoringOtherApps:true)
-            if m.studio {openWindow(id:"editor");m.showStudio(.devices)} else {openWindow(id:"devices")}
+            openWindow(id:"editor");m.showStudio(.devices)
         }
         Menu("Automatic preset"){
             Text(m.device)
@@ -128,7 +128,7 @@ struct OutputMenu:View {
                 .disabled(m.deviceUID.isEmpty || (m.hasFit && m.pending))
             Menu("Assign a preset"){
                 ForEach(m.presets,id:\.name){p in
-                    Button(p.name){if m.assign(p) && !m.studio {m.choose(p)}}
+                    Button(p.name){_ = m.assign(p)}
                 }
             }.disabled(m.deviceUID.isEmpty)
         }.disabled(m.audition != nil || m.deviceUID.isEmpty || m.assignmentsBlocked)
@@ -293,7 +293,7 @@ struct UtilityCommands:Commands {
                     } else if let i=m.profile.bands.firstIndex(where:{$0.id==m.selected && $0.kind != 1}) {
                         m.profile.bands[i].gain=0
                     }
-                }.disabled(!m.canEditStudioBand || m.library != nil || m.editingFit || m.toneDialog != nil)
+                }.disabled(!m.canEditStudioBand || m.editingFit || m.toneDialog != nil)
                 Button("Edit History…"){openWindow(id:"editor");m.showHistory=true}.keyboardShortcut("h",modifiers:[.command,.option,.shift])
             }
         }
@@ -320,20 +320,11 @@ struct UtilityCommands:Commands {
         }
         CommandGroup(after:.toolbar){
             if !m.listening {
-                Button(m.studio ? "Use Classic Editor":"Use Hybrid Studio"){
-                    m.changeEditor(!m.studio)
-                }.keyboardShortcut("e",modifiers:[.command,.option])
-                Divider()
-                if m.studio {
-                    Picker("Hybrid workspace",selection:Binding(get:{m.studioPage},set:{m.showStudio($0)})) {
+                    Picker("Workspace",selection:Binding(get:{m.studioPage},set:{m.showStudio($0)})) {
                         ForEach(StudioPage.allCases){ page in
                             Text(page.rawValue).tag(page).disabled(page == .flat && m.soloID != nil)
                         }
                     }
-                }
-                Picker("Classic workspace",selection:Binding(get:{m.workspace},set:{m.changeEditor(false);m.workspace=$0})) {
-                    ForEach(Workspace.allCases,id:\.self){Text($0.rawValue).tag($0)}
-                }
                 MeterOptions(m:m)
             }
         }
@@ -343,8 +334,8 @@ struct UtilityCommands:Commands {
                 if m.blind != nil {Button("Cancel blind test"){m.cancelBlind()}}
             } else {
                 Button("Blind ABX…"){openWindow(id:"editor");m.blindResult=nil;m.showListening=true}
-                    .disabled(m.studioPreview || m.audition != nil || m.showPath || m.library != nil || m.calibrating || m.editingFit || m.naming || m.showHistory || m.showGuide || m.toneDialog != nil)
-                Button("Audio Analyzer"){openWindow(id:"analyzer")}
+                    .disabled(m.studioPreview || m.audition != nil || m.showPath || m.calibrating || m.editingFit || m.naming || m.showHistory || m.showGuide || m.toneDialog != nil)
+                Button("Audio Analyzer"){openWindow(id:"analyzer")}.keyboardShortcut("2",modifiers:.command)
                 Button("Signal Path Inspector…"){openWindow(id:"editor");m.showPath=true}
                 Divider()
                 Button("Headphone presets…"){openWindow(id:"editor");m.openLibrary()}.keyboardShortcut("h",modifiers:[.command,.shift])
@@ -372,7 +363,7 @@ final class AudioHotkeys {
     private var handler:EventHandlerRef?
     private var keys=[EventHotKeyRef]()
     private weak var model:Model?
-    private func perform(_ index:UInt32){
+    @MainActor private func perform(_ index:UInt32){
         guard let m=model,!m.listening,!m.editingFit,!m.naming,NSApp.modalWindow==nil else {return}
         switch index {
         case 1:m.toggle()
@@ -397,7 +388,9 @@ final class AudioHotkeys {
             var key=EventHotKeyID()
             let status=GetEventParameter(event,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),nil,MemoryLayout<EventHotKeyID>.size,nil,&key)
             guard status==noErr,key.signature==0x43544551 else {return OSStatus(eventNotHandledErr)}
-            Unmanaged<AudioHotkeys>.fromOpaque(context).takeUnretainedValue().perform(key.id)
+            let hotkeys=Unmanaged<AudioHotkeys>.fromOpaque(context).takeUnretainedValue()
+            let index=key.id
+            MainActor.assumeIsolated {hotkeys.perform(index)}
             return noErr
         },1,&type,Unmanaged.passUnretained(self).toOpaque(),&handler)
         guard result==noErr else {return false}
@@ -429,7 +422,7 @@ struct ShortcutMenu:View {
     @ObservedObject var m:Model
     var body:some View {
         Menu("Global shortcuts"){
-            Toggle("Enable global shortcuts",isOn:Binding(get:{m.globalKeys},set:m.setGlobalKeys))
+            Toggle("Enable global shortcuts",isOn:Binding(get:{m.globalKeys},set:{m.setGlobalKeys($0)}))
             Divider()
             Text("Live EQ    ⌃⌥⌘L")
             Text("Matched bypass    ⌃⌥⌘B")
@@ -439,31 +432,28 @@ struct ShortcutMenu:View {
 }
 
 struct ShortcutGuide:View {
-    var studio=false
     var dark=true
     private var palette:StudioPalette {StudioPalette(dark:dark)}
 
     private func group(_ title:String,_ rows:[(String,String)])->some View {
         VStack(alignment:.leading,spacing:7){
-            Text(title).font(.headline).foregroundStyle(studio ? palette.accent:mint)
+            Text(title).font(.headline).foregroundStyle(palette.accent)
             ForEach(rows.indices,id:\.self){i in
                 HStack {
                     Text(rows[i].0)
                     Spacer()
                     Text(rows[i].1).font(.system(size:12,weight:.medium,design:.rounded))
                         .padding(.horizontal,7).padding(.vertical,3)
-                        .background(studio ? palette.inset:Color.white.opacity(0.09),in:RoundedRectangle(cornerRadius:5))
+                        .background(palette.inset,in:RoundedRectangle(cornerRadius:5))
                 }
             }
-        }.padding(14).background(studio ? palette.panel:panel,in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(palette.panel,in:RoundedRectangle(cornerRadius:12))
     }
     var body:some View {
         HStack(alignment:.top,spacing:14){
             VStack(spacing:14){
                 group("Personal EQ · Edit curves",[("Gain","↕ Drag"),("Frequency","↔ Drag"),("Lock frequency","⇧ Drag"),("Q · Five bands","⌥ ↕ Drag"),("Band options","Right-click"),("Inspect · Live EQ","Hold I"),("Cancel drag or preview","Esc")])
-                if studio {
                     group("Listening Lab",[("Monitor","A / B / X"),("Choose answer","1 / 2"),("Submit","Return"),("Cancel","Esc")])
-                }
                 group("Playback",[("Live EQ","⇧⌘L"),("Matched bypass","⇧⌘B"),("Switch A/B","⇧⌘X"),("Spectrum","⌥⌘S")])
             }
             VStack(spacing:14){
@@ -471,37 +461,7 @@ struct ShortcutGuide:View {
                 group("Editing",[("Undo","⌘Z"),("Redo","⇧⌘Z"),("History","⇧⌥⌘H"),("Adjust field","⌥ Scroll"),("Fine adjustment","⇧⌥ Scroll"),("Reset gain or field","Double-click")])
                 group("Optional global shortcuts",[("Live EQ","⌃⌥⌘L"),("Matched bypass","⌃⌥⌘B"),("Switch A/B","⌃⌥⌘X")])
             }
-        }.frame(width:610).padding(20).background(studio ? palette.window:Color(white:0.068)).preferredColorScheme(studio && !dark ? .light:.dark)
-    }
-}
-
-struct CurveBar:View {
-    @ObservedObject var m:Model
-    @Environment(\.openWindow) var openWindow
-    func hint(_ keys:String,_ label:String)->some View {
-        HStack(spacing:4){
-            Text(keys).fontWeight(.semibold).padding(.horizontal,5).padding(.vertical,2)
-                .background(.white.opacity(0.1),in:RoundedRectangle(cornerRadius:4))
-            Text(label).foregroundStyle(.secondary)
-        }.fixedSize()
-    }
-    var body:some View {
-        HStack(spacing:10){
-            if let i=m.hoveredTone ?? m.selectedTone,let b=m.toneBand(i){
-                Text(m.toneName(i)+String(format:"  %.0f Hz  %+.1f dB  Q %.3g",b.hz,b.gain,b.q))
-                    .monospacedDigit().foregroundStyle(toneColors[i]).lineLimit(1).minimumScaleFactor(0.8)
-            } else {Text("Personal EQ").foregroundStyle(mint)}
-            Spacer(minLength:0)
-            hint("↕","Gain")
-            hint("↔",m.profile.toneSettings.usePersonal ? "Hz":"Mid Hz")
-            hint("⇧","Lock Hz")
-            hint("⇧⌥ Scroll","Fine")
-            if m.profile.toneSettings.usePersonal {hint("⌥ Drag","Q")}
-            hint("Hold I",m.live && !m.bypassed ? "Inspect":"Inspect · EQ off")
-            Button{openWindow(id:"shortcuts")}label:{Image(systemName:"questionmark.circle")}
-                .help("Keyboard Shortcuts (⌘/)").accessibilityLabel("Keyboard Shortcuts")
-            Button("Done"){m.editToneCurves=false}
-        }.font(.caption).padding(.horizontal,18)
+        }.frame(width:610).padding(20).background(palette.window).preferredColorScheme(!dark ? .light:.dark)
     }
 }
 

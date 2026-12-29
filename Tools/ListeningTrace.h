@@ -18,7 +18,7 @@ struct Trace {
     int switches,faults,pageins;
     unsigned frames;
     bool fading;
-    double startLag;
+    double startLag,wakeLag;
 };
 
 static void report(const std::vector<Trace>& rows,int rate){
@@ -51,15 +51,35 @@ static void report(const std::vector<Trace>& rows,int rate){
 }
 
 static void reportPacing(const std::vector<Trace>& rows,int rate,int skipped){
-    std::vector<double> lag;
+    std::vector<double> lag, wake, setup;
+    int wokeLate=0,setupLate=0,runLate=0,overCPU=0,switched=0;
     int lateStart=0,lateEnd=0;
-    for(const auto &r:rows){
+    for(size_t i=0;i<rows.size();++i){
+        const auto &r=rows[i];
         const double budget=r.frames*1e6/rate;
+        if(r.startLag+r.wall>=budget){
+            // Mutually exclusive stage at which the deadline was crossed.
+            // A long wall interval may include preemption or probe overhead.
+            if(r.wakeLag>=budget)++wokeLate;
+            else if(r.startLag>=budget)++setupLate;
+            else ++runLate;
+            overCPU+=r.cpu>=budget;
+            switched+=r.switches>0;
+            printf("lateEnd i=%zu fade=%d lag_us=%.3f wall_us=%.3f cpu_us=%.3f csw=%d faults=%d pageins=%d wake_us=%.3f setup_us=%.3f\n",
+                   i,r.fading,r.startLag,r.wall,r.cpu,r.switches,r.faults,r.pageins,r.wakeLag,r.startLag-r.wakeLag);
+        }
+        wake.push_back(r.wakeLag);
+        setup.push_back(r.startLag-r.wakeLag);
         lag.push_back(r.startLag);
         lateStart+=r.startLag>=budget;
         lateEnd+=r.startLag+r.wall>=budget;
     }
     std::sort(lag.begin(),lag.end());
+    std::sort(wake.begin(),wake.end());
+    std::sort(setup.begin(),setup.end());
+    const auto p99=lag.size()*99/100;
+    printf("deadline wake=%d setup=%d render=%d cpuOver=%d switched=%d wake99_us=%.3f setup99_us=%.3f\n",
+           wokeLate,setupLate,runLate,overCPU,switched,wake[p99],setup[p99]);
     printf("paced n=%zu start50_us=%.3f start99_us=%.3f startMax_us=%.3f lateStart=%d lateEnd=%d skipped=%d\n",
            lag.size(),lag[lag.size()/2],lag[lag.size()*99/100],lag.back(),lateStart,lateEnd,skipped);
 }

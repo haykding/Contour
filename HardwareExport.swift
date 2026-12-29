@@ -36,7 +36,7 @@ enum HardwareLayout: String, CaseIterable {
 
     static func roundGain(_ value: Double) -> Double { (value * 2).rounded()/2 }
 
-    private func quantize(_ b: Band) -> Band {
+    func quantize(_ b: Band) -> Band {
         Band(hz: min(20000,max(20,b.hz.rounded())), gain: min(12,max(-12,Self.roundGain(b.gain))),
              q: min(10,max(0.1,(b.q*10).rounded()/10)), kind: b.kind)
     }
@@ -174,10 +174,36 @@ struct HardwarePreview {
         let regular = grid.map(sample)
         rms = sqrt(regular.reduce(0) { $0 + $1.error*$1.error } / Double(grid.count))
         let centers = Set((source + decoded.bands).map(\.hz))
-        let samples = (regular + centers.map(sample)).sorted { $0.hz < $1.hz }
-        points = samples
-        worst = samples.max { abs($0.error) < abs($1.error) }!
-        let peak = max(sample(0).rounded,sample(rate/2).rounded,samples.map(\.rounded).max()!)
+        let samples = (regular + centers.subtracting(grid).map(sample)).sorted { $0.hz < $1.hz }
+
+        // Narrow, warped treble peaks can fall between log bins. Refine only
+        // local maxima and retain the sampled bound if the search finds less.
+        func maximum(_ values: [Point], score: (Point) -> Double) -> Point {
+            var best = values.max { score($0) < score($1) }!
+            for i in 1..<(values.count - 1) {
+                let middle = score(values[i])
+                let left = score(values[i-1]), right = score(values[i+1])
+                guard middle >= left, middle >= right, middle - min(left,right) > 1e-9 else { continue }
+                var lo = values[i-1].hz, hi = values[i+1].hz
+                for _ in 0..<24 {
+                    let third = (hi - lo)/3
+                    let a = sample(lo + third), b = sample(hi - third)
+                    if score(a) > score(best) { best = a }
+                    if score(b) > score(best) { best = b }
+                    if score(a) < score(b) { lo = a.hz } else { hi = b.hz }
+                }
+            }
+            return best
+        }
+        let deviation = maximum(samples) { abs($0.error) }
+        worst = deviation
+        points = samples.contains { $0.hz == deviation.hz } ? samples :
+            (samples + [deviation]).sorted { $0.hz < $1.hz }
+
+        // Resonant shelves can peak outside the plotted export interval.
+        let low = (0..<128).map { sample(20 * Double($0)/128) }
+        let high = (1...1024).map { sample(20000 + (rate/2 - 20000) * Double($0)/1024) }
+        let peak = maximum(low + samples + high) { $0.rounded }.rounded
         headroom = -(peak + decoded.trim)
     }
 

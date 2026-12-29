@@ -19,7 +19,7 @@ struct StudioProfilePlot: View {
         let profile: Profile
         let rate: Double
         let p: StudioPalette
-        static func ==(lhs:Self,rhs:Self)->Bool {
+        nonisolated static func ==(lhs:Self,rhs:Self)->Bool {
             lhs.rate==rhs.rate && lhs.profile==rhs.profile &&
             lhs.p.dark==rhs.p.dark && lhs.p.contrast==rhs.p.contrast
         }
@@ -39,7 +39,10 @@ struct StudioProfilePlot: View {
             let peak=points.reduce(0.0){max($0,abs($1.1),abs($1.2))}
             let limit=min(36,max(12,ceil(peak/6)*6))
             return Canvas { ctx,size in
-                let box=CGRect(x:31,y:13,width:size.width-49,height:size.height-36)
+                // Listening Lab thumbnails share the response and scale, without full-size axes.
+                let thumbnail=size.width<160 || size.height<70
+                let box=thumbnail ? CGRect(origin:.zero,size:size).insetBy(dx:5,dy:4)
+                                  : CGRect(x:31,y:13,width:size.width-49,height:size.height-36)
                 guard box.width>20 && box.height>10 else {return}
                 func label(_ s:String,_ x:Double,_ y:Double) {
                     ctx.draw(Text(s).font(.system(size:10,design:.monospaced)).foregroundColor(p.soft),at:CGPoint(x:x,y:y))
@@ -50,14 +53,14 @@ struct StudioProfilePlot: View {
                     ctx.stroke(path,with:.color(bold ? p.soft:p.grid),lineWidth:bold ? 1:0.65)
                 }
                 let ticks=box.height>96 ? [-2,-1,0,1,2]:[-2,0,2]
-                for step in ticks {
+                for step in ticks where !thumbnail || step==0 {
                     let y=box.midY-box.height*Double(step)/4
                     let dB=Int(limit*Double(step)/2)
-                    label(dB>0 ? "+\(dB)":"\(dB)",15,y)
+                    if !thumbnail {label(dB>0 ? "+\(dB)":"\(dB)",15,y)}
                     line(.init(x:box.minX,y:y),.init(x:box.maxX,y:y),step==0)
                 }
                 let labels=box.width>425 ? [20,50,100,200,500,1000,2000,5000,10000,20000]:[20,100,500,2000,10000]
-                for decade in [10,100,1000,10000] {
+                for decade in [10,100,1000,10000] where !thumbnail {
                     for n in 1...9 {
                         let f=decade*n
                         guard f>=20,Double(f)<=top else {continue}
@@ -80,7 +83,7 @@ struct StudioProfilePlot: View {
                 curve(false)
                 if stereo {
                     curve(true)
-                    label("L solid · R dashed",box.maxX-56,box.minY-6)
+                    if !thumbnail {label("L solid · R dashed",box.maxX-56,box.minY-6)}
                 }
             }
         }

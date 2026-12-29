@@ -60,6 +60,7 @@ extension Model {
         cancelBlind(stopping:true)
         endAudition()
         failure=nil
+        routing.reset()
         stopEQ()
         live=false
     }
@@ -73,18 +74,32 @@ extension Model {
         startLive()
     }
     func startLive(){
+        guard !live else {return}
+        routing.updateFormat(route)
+        guard !routing.voice else {
+            stoppedReason="Bluetooth voice mode. Live EQ needs stereo."
+            return
+        }
         stoppedManually=false;stoppedReason=nil
         failure=nil
         if device.lowercased().contains("eqmac"){message="Quit eqMac and select your headphones in Sound settings before starting live EQ.";return}
         let target=intendedRoute
         guard target.supported, target==readRoute() else {message="Choose a stereo output at 32 kHz or higher.";return}
+        guard let exclusions=routing.prepare(target.uid) else {
+            stoppedReason="App unavailable. Check Devices → EQ by app."
+            return
+        }
+        routing.interruptedUID=nil
         #if QA
-        guard let simulatedStart else {message="Live audio is disabled in the QA build.";return}
+        guard let simulatedStart else {routing.reset();message="Live audio is disabled in the QA build.";return}
         let err=simulatedStart()
         #else
-        let err=startEQ(limiterEnabled ? 1:0,ceilingDB,truePeak ? 1:0,target.id,target.uid,target.rate)
+        let err=startEQ(limiterEnabled ? 1:0,ceilingDB,truePeak ? 1:0,target.id,target.uid,target.rate,exclusions,Int32(exclusions.count))
         #endif
-        if err==0 {
+        if err != 0 {routing.reset()}
+        if err == -61003 {
+            stoppedReason="App changed during startup. Check Devices → EQ by app."
+        } else if err==0 {
             monitor.begin(renderedBlocks(),at:ProcessInfo.processInfo.systemUptime)
             live=true
         } else if err == -61001 || err == -61002 {

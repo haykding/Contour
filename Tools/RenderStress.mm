@@ -40,6 +40,9 @@ int main(){
     for(int i=0;i<filterCapacity;i++)filters[i]=design(0,50+i*230,1.5,2,44100,0);
     configureEQ(filters,20,-6,-6,0);
     beginBlind(filters,20,-6,{},filters,32,-6,makeCrossfeed(.3,700,.5,44100));
+#ifdef CONTOUR_CALLBACK_TRACE
+    callbackTrace.phase.store(2);
+#endif
     std::atomic<bool> done{false};
     unsigned transitions=0;
     std::thread audio([&]{
@@ -56,11 +59,15 @@ int main(){
             HeapProbe::enter();
 #endif
             auto start=Clock::now();
-            render(0,nullptr,&input,nullptr,&output,nullptr,nullptr);
+            playbackProc(0,nullptr,&input,nullptr,&output,nullptr,nullptr);
 #if !__has_feature(thread_sanitizer)
             HeapProbe::leave();
 #endif
             double seconds=std::chrono::duration<double>(Clock::now()-start).count();
+#ifdef CONTOUR_CALLBACK_TRACE
+            CallbackTrace::Row record{};
+            assert(callbackTrace.pop(record) && record.frames==size && record.end>=record.start);
+#endif
             total+=seconds;
             worst=std::max(worst,seconds);
             if(seconds>size/44100.)++misses;

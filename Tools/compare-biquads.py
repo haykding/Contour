@@ -8,12 +8,14 @@ root = Path(__file__).resolve().parents[1]
 build = root / ".build" / "biquads"
 build.mkdir(parents=True, exist_ok=True)
 source = (root / "Audio.mm").read_text()
-callback = source[source.index("static OSStatus render("):source.index("static AudioObjectID tap,device;")]
+start = source.index("static OSStatus render(")
+callback = source[start:source.index("#ifdef CONTOUR_QA", start)]
 for old, new in [
     ("static OSStatus render(", "static OSStatus appleRender("),
     ("    float high=0;", """    apple.process(static_cast<const float*>(src.mData),src.mDataByteSize/8,current.gain);
     float high=0;"""),
-    ("double y=current.run(x,i%2);", "double y=apple.out[i%2][i/2];"),
+    ("const auto filtered=current.run(l,r,wet ? &eq:nullptr);",
+     "const auto filtered=simd_double2{apple.out[0][i/2],apple.out[1][i/2]}; eq=filtered;"),
 ]:
     if callback.count(old) != 1:
         raise RuntimeError("Audio callback changed. Review the benchmark adapter.")

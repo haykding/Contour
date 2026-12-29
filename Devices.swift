@@ -39,13 +39,13 @@ enum DeviceStore {
     static let notes="deviceNotes.v1"
     static let snapshots="outputPresets"
 
-    static func read<T:Decodable>(_ key:String, as:T.Type) -> [String:T]? {
+    @MainActor static func read<T:Decodable>(_ key:String, as:T.Type) -> [String:T]? {
         guard settings.object(forKey:key) != nil else {return [:]}
         guard let data=settings.data(forKey:key) else {return nil}
         return try? JSONDecoder().decode([String:T].self,from:data)
     }
 
-    static func write<T:Codable>(_ value:T?, uid:String, key:String) -> [String:T]? {
+    @MainActor static func write<T:Codable>(_ value:T?, uid:String, key:String) -> [String:T]? {
         guard !uid.isEmpty else {return nil}
         do {
             var records=[String:Any]()
@@ -144,179 +144,8 @@ extension Model {
     }
 }
 
-struct DevicesView:View {
-    @ObservedObject var m:Model
-    @LocalState<[String:String]> private var connected=[String:String]()
-    @LocalState<Bool> private var inspectPath=false
-    @LocalState<String?> private var selection:String?
-
-    var body:some View {
-        let rows=m.outputs(connected:connected)
-        VStack(alignment:.leading,spacing:0){
-            VStack(alignment:.leading,spacing:4){
-                Label("Current output · "+m.device,systemImage:"speaker.wave.2").font(.headline)
-                HStack {
-                    Text(m.liveStatus).foregroundStyle(.secondary)
-                    Button("Signal Path…"){inspectPath=true}
-                        .sheet(isPresented:$inspectPath){SignalPath(m:m,meter:m.peakMeter)}
-                }
-                if m.notesBlocked || m.assignmentsBlocked {
-                    Text("Some device data could not be read. Affected edits are disabled to protect your settings.")
-                        .foregroundStyle(.orange)
-                }
-            }.padding(16)
-            Divider()
-            HStack(spacing:0){
-                List(rows,selection:$selection){ row in
-                    VStack(alignment:.leading,spacing:4){
-                        Text(row.name).font(.headline).lineLimit(2)
-                        Text(row.state).font(.callout)
-                        Text(row.id).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
-                        Text(m.assignments[row.id]?.profile.name ?? "Unassigned").lineLimit(1)
-                            .foregroundStyle(.secondary)
-                    }.padding(.vertical,6).help(row.id)
-                }.listStyle(.sidebar).frame(width:250).accessibilityLabel("Outputs")
-                Divider()
-                if let row=rows.first(where:{$0.id==selection}) {
-                    ScrollView {OutputDetails(m:m,row:row).id(row.id).padding(20)}
-                        .frame(maxWidth:.infinity)
-                } else {
-                    ContentUnavailableView(rows.isEmpty ? "No identified outputs":"Select an output",
-                                           systemImage:"speaker.wave.2").frame(maxWidth:.infinity)
-                }
-            }
-        }
-        .frame(minWidth:710,minHeight:500)
-        .background(.background)
-        .onAppear {selection=selection ?? rows.first?.id}
-        .task {
-            while !Task.isCancelled {
-                let next=ManagedOutput.connected()
-                for (uid,name) in next where m.deviceNotes[uid]?.name != name {
-                    if !m.notesBlocked {m.remember(uid,name:name)}
-                }
-                if next != connected {connected=next}
-                if selection==nil {selection=m.outputs(connected:next).first?.id}
-                do {try await Task.sleep(for:.seconds(2))} catch {return}
-            }
-        }
-    }
-}
-
-private struct OutputDetails:View {
-    @ObservedObject var m:Model
-    let row:ManagedOutput
-    @LocalState<LibrarySearch?> private var search:LibrarySearch?
-    @LocalState<Bool> private var editing=false
-    @LocalState<Bool> private var removing=false
-    @LocalState<Profile?> private var replacement:Profile?
-
-    func propose(_ profile:Profile){
-        if m.assignments[row.id] != nil {replacement=profile}
-        else {m.assign(profile,to:row.id,name:row.name)}
-    }
-
-    var body:some View {
-        let snapshot=m.assignments[row.id]?.profile
-        let manual=m.deviceNotes[row.id]?.manual ?? ManualDAC()
-        VStack(alignment:.leading,spacing:12){
-            Text(row.name).font(.title2.bold())
-            Text(row.id).font(.caption.monospaced()).textSelection(.enabled).foregroundStyle(.secondary)
-            Divider()
-            Text("Automatic preset").font(.headline)
-            if let p=snapshot {
-                Text(p.name).textSelection(.enabled)
-                Text("\(p.bands.count) filters · "+(p.auto ? "Automatic preamp":"Preamp \(p.trim.formatted()) dB"))
-                    .foregroundStyle(.secondary)
-            } else {Text("Unassigned").foregroundStyle(.secondary)}
-            HStack {
-                Menu(snapshot==nil ? "Assign…":"Replace…"){
-                    Button("Use current tuning"){propose(m.profile)}.disabled(m.hasFit && m.pending)
-                    Divider()
-                    ForEach(m.presets,id:\.name){p in Button(p.name){propose(p)}}
-                }.fixedSize()
-                if snapshot != nil {
-                    Button("Remove…",role:.destructive){removing=true}
-                    if row.id==m.deviceUID {
-                        Button("Recall now"){if row.id==m.deviceUID {m.recallDevice(row.id)}}
-                            .help("Load this snapshot into the active slot")
-                    }
-                }
-            }.disabled(m.assignmentsBlocked)
-            if let query=ManagedOutput.suggestion(row.name) {
-                Button("Search headphone presets…"){
-                    let browser=LibrarySearch(selected:nil)
-                    browser.query=query
-                    search=browser
-                }.disabled(m.assignmentsBlocked)
-            }
-            Text("Snapshots load at launch or when this output becomes current. Saving one leaves A and B unchanged.")
-                .font(.callout).foregroundStyle(.secondary)
-            Divider()
-            Text("External DAC / Amp").font(.headline)
-            Grid(alignment:.leading,horizontalSpacing:18,verticalSpacing:8){
-                GridRow {
-                    Text("Manual volume").foregroundStyle(.secondary)
-                    Text(manual.volume.map{"\(ManualDAC.display($0)) dB"} ?? "Unset")
-                }
-                GridRow {
-                    Text("Manual gain").foregroundStyle(.secondary)
-                    Text(manual.gain?.label ?? "Unset")
-                }
-            }.monospacedDigit()
-            Text("Update these values manually after turning a knob or switching gain. They never change audio or digital meters.")
-                .font(.callout).foregroundStyle(.secondary)
-            Button("Edit settings…"){editing=true}.disabled(m.notesBlocked)
-        }.frame(maxWidth:.infinity,alignment:.leading)
-        .confirmationDialog("Remove this snapshot?",isPresented:$removing,titleVisibility:.visible){
-            Button("Remove",role:.destructive){m.assign(nil,to:row.id,name:row.name)}
-        }
-        .alert("Replace assigned snapshot?",isPresented:Binding(get:{replacement != nil},set:{if !$0 {replacement=nil}}),
-               presenting:replacement){p in
-            Button("Replace"){m.assign(p,to:row.id,name:row.name)}
-            Button("Cancel",role:.cancel){}
-        } message:{p in Text("Use “\(p.name)” for \(row.name)?")}
-        .sheet(item:$search){browser in
-            LibraryBrowser(search:browser,m:m,close:{search=nil},actionTitle:"Assign snapshot"){p in
-                search=nil
-                propose(p)
-            }
-        }
-        .sheet(isPresented:$editing){
-            DACEditor(name:row.name,initial:manual){m.remember(row.id,name:row.name,manual:$0)}
-        }
-    }
-}
-
-struct DACEditor:View {
+enum DACEditor {
     enum Mode:String,CaseIterable {case unset="Unset",unknown="Unknown",low="Low",high="High",numeric="Numeric"}
-    @Environment(\.dismiss) private var dismiss
-    let name:String
-    let save:(ManualDAC)->Bool
-    @LocalState<String> private var volume:String
-    @LocalState<Mode> private var mode:Mode
-    @LocalState<String> private var gain:String
-    @LocalState<Bool> private var failed=false
-
-    init(name:String,initial:ManualDAC,save:@escaping (ManualDAC)->Bool){
-        self.name=name
-        self.save=save
-        _volume=LocalState(initialValue:initial.volume.map{ManualDAC.display($0)} ?? "")
-        var numeric=""
-        let selected:Mode
-        switch initial.gain {
-        case nil:selected = .unset
-        case .unknown:selected = .unknown
-        case .low:selected = .low
-        case .high:selected = .high
-        case .db(let value):selected = .numeric;numeric=ManualDAC.display(value)
-        }
-        _mode=LocalState(initialValue:selected)
-        _gain=LocalState(initialValue:numeric)
-    }
-
-    var draft:ManualDAC? {Self.validated(volume:volume,mode:mode,gain:gain)}
-
     static func validated(volume:String,mode:Mode,gain:String)->ManualDAC? {
         let v=ManualDAC.number(volume)
         guard volume.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || v != nil else {return nil}
@@ -331,32 +160,5 @@ struct DACEditor:View {
             result.gain = .db(db)
         }
         return result
-    }
-
-    var body:some View {
-        VStack(alignment:.leading,spacing:16){
-            Text("External DAC / Amp").font(.title2.bold())
-            Text(name).lineLimit(2)
-            Form {
-                TextField("Manual volume (dB)",text:$volume,prompt:Text("Unset")).monospacedDigit()
-                Picker("Manual gain",selection:$mode){
-                    ForEach(Mode.allCases,id:\.self){Text($0.rawValue)}
-                }
-                if mode == .numeric {TextField("Gain (dB)",text:$gain).monospacedDigit()}
-            }
-            if failed {Text("Couldn’t save. Existing settings were preserved.").foregroundStyle(.orange)}
-            else if draft==nil {Text("Enter a decimal number such as −18.5 without units.").foregroundStyle(.orange)}
-            else {Text("Leave volume empty for an unknown reading.").foregroundStyle(.secondary)}
-            HStack {
-                Button("Clear values"){volume="";mode = .unset;gain=""}
-                Spacer()
-                Button("Cancel"){dismiss()}.keyboardShortcut(.cancelAction)
-                Button("Save"){
-                    if let draft {
-                        if save(draft){dismiss()} else {failed=true}
-                    }
-                }.keyboardShortcut(.defaultAction).disabled(draft==nil)
-            }
-        }.padding(20).frame(width:410)
     }
 }

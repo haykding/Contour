@@ -12,11 +12,12 @@ import AppKit
     let burst:[Float]=[-90,0,-90],silent:[Float]=[-100,-100,-100]
     history.append(burst,top:20000,now:0)
     history.append(silent,top:20000,now:3)
-    check(history.pixels.firstIndex(of:255).map{$0%60}==29)
+    check(history.row(180)?.max()==0 && history.row(1)==nil)
     history.append(silent,top:20000,now:6)
-    check(history.pixels.allSatisfy{$0==0})
-    for i in 0..<1200 {history.append(burst,top:20000,now:Double(i)/10+7)}
-    check(history.pixels.count==5760)
+    check(history.row(180)?.max() == -100 && history.rows.compactMap{$0}.count==2)
+    for i in 0..<1200 {history.append(burst,top:20000,now:Double(i)/60+7)}
+    check(history.rows.count==360 && history.rows.allSatisfy{$0?.count==320})
+    check(history.row(359) != nil && history.row(360)==nil)
     let m=Model()
     m.live=true
     m.choose(.hd)
@@ -41,6 +42,20 @@ import AppKit
         let children=attribute("accessibilityChildren") as? [Any] ?? []
         return ["accessibilityLabel","accessibilityHelp","accessibilityTitle","accessibilityValue"].compactMap{attribute($0) as? String}+children.flatMap(labels)
     }
+    // SwiftUI exposes AppKit accessibility selectors on its button elements.
+    func press(_ title:String,in element:Any)->Bool {
+        guard let item=element as? NSObject else {return false}
+        func value(_ name:String)->AnyObject? {
+            let selector=NSSelectorFromString(name)
+            guard item.responds(to:selector) else {return nil}
+            return item.perform(selector)?.takeUnretainedValue()
+        }
+        if value("accessibilityLabel") as? String == title || value("accessibilityTitle") as? String == title {
+            return (item as AnyObject).accessibilityPerformPress?() == true
+        }
+        let children=value("accessibilityChildren") as? [Any] ?? []
+        return children.contains{press(title,in:$0)}
+    }
     func display(_ v:NSView)->AnalyzerDisplay? {
         if let d=v as? AnalyzerDisplay {return d}
         return v.subviews.lazy.compactMap(display).first
@@ -56,10 +71,24 @@ import AppKit
     settle()
     check(w.level == .floating)
     guard let d=display(host) else {check(false);return}
+    let initial=d.reduced
+    check(press("Real-time",in:host))
+    settle()
+    check(d.reduced != initial)
+    if d.reduced {
+        check(press("Real-time",in:host))
+        settle()
+    }
+    check(!d.reduced && GraphRefresh.shared.realtime==true)
     d.activate(true)
     let trace=SpectrumView.Trace()
     trace.frame=NSRect(x:0,y:0,width:400,height:120)
     trace.active(true)
+    trace.bins=Array(repeating:-10,count:320)
+    trace.drawBins(10)
+    trace.bins=Array(repeating:-100,count:320)
+    trace.drawBins(10.25)
+    check(abs(trace.levels[40]+19)<0.001)
     var samples=[Float](repeating:0,count:8820)
     for _ in 0..<3 {deviceTestRender(&samples,0,0)}
     SpectrumReader.shared.refresh(from:trace)
@@ -91,31 +120,84 @@ import AppKit
     other.close()
     check(!retained.active)
     other.contentView=nil
-    // Exercise the window's own timer with disposable render data. This is
-    // a run-loop cost sample, not a composited UI or playback benchmark.
+    // An offscreen QA window has no guaranteed display pulses. Inject
+    // 60 display events per second and require data in every visible frame.
+    // Exercise both motion policies independently of host preferences.
+    d.reduced=false
     for mode in ["off","visible","hidden"] {
         d.activate(mode=="visible")
         let start=clock()
-        for _ in 0..<12 {
+        print("Scheduled",mode,d.active,d.reduced,SpectrumReader.shared.displayScheduled)
+        check(SpectrumReader.shared.displayScheduled == (mode=="visible"))
+        var received=0
+        let origin=ProcessInfo.processInfo.systemUptime
+        for i in 0..<72 {
             deviceTestRender(&samples,0,0)
-            RunLoop.main.run(until:Date(timeIntervalSinceNow:0.1))
+            let before=d.history.tick
+            SpectrumReader.shared.refresh(from:nil,now:origin+Double(i)/60)
+            if d.history.tick != before {received+=1}
+        }
+        print("Injected 72 pulses",mode,received)
+        check(received == (mode=="visible" ? 72:0)) // deviceTestRender includes three warm-up blocks
+        if mode=="visible" {
+            d.reduced=true
+            check(!SpectrumReader.shared.displayScheduled && !d.due(origin+1.25) && d.due(origin+2.25))
+            d.reduced=false
+            check(SpectrumReader.shared.displayScheduled)
         }
         print("Host",mode,"CPU ms",1000*Double(clock()-start)/Double(CLOCKS_PER_SEC))
         check((d.history.tick != nil)==(mode=="visible"))
     }
+    let start=ProcessInfo.processInfo.systemUptime
+    check(d.mode == .split)
+    for i in 0..<360 {
+        let time=Double(i)/60
+        var bins=[Float]()
+        for j in 0..<320 {
+            let f=Double(j)/319
+            let bass=25*exp(-pow((f-0.29)/0.12,2))
+            let beat=22*exp(-time.truncatingRemainder(dividingBy:0.6)*12)
+            let tone=32*exp(-pow((f-0.6)/0.009,2))
+            let sweep=18*exp(-pow((f-0.45-0.05*sin(time*3))/0.01,2))
+            let noise=6*sin(f*530+time)+4*cos(f*267-time*4)+5*sin(f*1143+time*6)
+            bins.append(Float(min(-4,-74+bass+beat+tone+sweep+noise)))
+        }
+        var points=[Float]()
+        for n in 0..<8192 {
+            let z=Double(n)
+            let mid=0.23*sin(0.53*z)+0.20*sin(1.17*z)+0.18*sin(0.089*z)
+            let side=0.12*sin(1.71*z)+0.08*cos(0.18*z)
+            points.append(Float(mid-side))
+            points.append(Float(mid+side))
+        }
+        d.consume(AnalyzerReading(hz:1000,db:-6.02,correlation:0.8),points,bins,20000,time+start)
+    }
+    check(d.history.rows.compactMap{$0}.count==360)
     for dark in [false,true] {
         m.studioDark=dark
-        w.setContentSize(dark ? NSSize(width:460,height:380):NSSize(width:560,height:430))
+        w.setContentSize(NSSize(width:1030,height:690))
         settle()
-        let origin=ProcessInfo.processInfo.systemUptime + (dark ? 7:0)
-        for i in 0..<60 {
-            var bins=[Float](repeating:-95,count:320)
-            for j in 0..<9 {bins[80+i*3+j] = -Float(j*9)}
-            let points=(0..<512).map{Float(sin(Double($0)*0.65)*0.7)}
-            d.consume(AnalyzerReading(hz:1000,db:-6.02,correlation:0.8),points,bins,20000,Double(i)/10+origin)
+        check(display(host) === d)
+        for mode in AnalyzerMode.allCases {
+            check(press(mode.rawValue,in:host))
+            settle()
+            check(display(host) === d && d.mode==mode)
+            d.inspect(179,216)
+            let previous=d.accessibilityLabel()
+            func key(_ code:UInt16){
+                let e=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:w.windowNumber,context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:code)!
+                d.keyDown(with:e)
+            }
+            key(124)
+            check(d.accessibilityLabel() != previous)
+            key(123)
+            check(d.accessibilityLabel()==previous && d.history.rows.compactMap{$0}.count==360)
+            check(d.accessibilityLabel()?.contains("−3.6") == true || d.accessibilityLabel()?.contains("-3.6") == true)
+            _=capture((dark ? "graphite-":"porcelain-")+mode.rawValue)
         }
-        check(d.history.pixels.filter{$0==255}.count==60)
-        _=capture(dark ? "graphite":"porcelain")
+        w.setContentSize(NSSize(width:720,height:540))
+        settle()
+        _=capture(dark ? "graphite-min":"porcelain-min")
     }
     m.rate=48000
     settle()

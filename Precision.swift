@@ -108,7 +108,7 @@ struct PrecisionField: NSViewRepresentable {
             else if event.phase.contains(.ended) { finishWheel() }
             else {
                 // The pointer can leave the field before a trackpad sends .ended.
-                timer = Timer.scheduledTimer(withTimeInterval: event.phase.isEmpty ? 0.28 : 0.75, repeats: false) { [weak self] _ in self?.finishWheel() }
+                timer = Timer.scheduledTimer(withTimeInterval: event.phase.isEmpty ? 0.28 : 0.75, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.finishWheel() } }
             }
         }
     }

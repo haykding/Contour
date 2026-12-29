@@ -18,7 +18,9 @@ final class Probe: NSObject, SPUUpdaterDelegate {
         print("Ready on quit", item.versionString)
         guard expected == "install" else { exit(1) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { NSApp.terminate(nil) }
-        return true
+        // Observe normal install-on-quit. Returning true claims ownership
+        // of immediate installation, which this probe never invokes.
+        return false
     }
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
         print("Sparkle error", (error as NSError).code)
@@ -30,7 +32,8 @@ final class Probe: NSObject, SPUUpdaterDelegate {
     static func main() {
         guard Bundle.main.bundleIdentifier?.hasPrefix("local.contour.updateqa.") == true else { exit(2) }
         let app = NSApplication.shared
-        app.setActivationPolicy(.prohibited)
+        // Let Sparkle’s external installer observe a running accessory app.
+        guard app.setActivationPolicy(.accessory) else { exit(4) }
         let probe = Probe()
         DispatchQueue.main.async {
             if probe.expected == "controls" {
@@ -61,6 +64,6 @@ final class Probe: NSObject, SPUUpdaterDelegate {
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { exit(3) }
-        app.run()
+        withExtendedLifetime(probe) { app.run() }
     }
 }

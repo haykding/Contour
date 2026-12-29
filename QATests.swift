@@ -3,7 +3,7 @@ import SwiftUI
 import AppKit
 
 // Report test failures as ordinary nonzero exits, never macOS crash dialogs.
-private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
+@MainActor private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
     guard condition() else {
         fputs("QA failed at QATests.swift line \(line)\n",stderr)
         settings.removePersistentDomain(forName:qaDomain)
@@ -100,7 +100,7 @@ private func checkQA(_ condition: @autoclosure () -> Bool, line:Int = #line) {
     print("PASS: measured CSV, stereo, decimal commas, cancellation, denied replacement, compatibility, limited fit reload, paste/file decisions.")
 }
 
-private func regionalQA(_ hd:[SourceCurve]) {
+@MainActor private func regionalQA(_ hd:[SourceCurve]) {
     let hz=CalibrationGrid.hz
     let rules=Array(repeating:RegionLimits(tolerance:1),count:5)
     let source=hd[0]
@@ -356,6 +356,99 @@ private func regionalQA(_ hd:[SourceCurve]) {
     print("PASS: mixed profiles and assignments, duplicate names, locked documents, backup failure and byte restoration.")
 }
 
+@MainActor private func routingQA(){
+    for id in ["com.spotify.client","com.google.Chrome","com.apple.Safari","com.microsoft.teams2","com.apple.Music","com.apple.FaceTime"] {
+        checkQA(AudioApp.accepts(id,category:nil,regular:true))
+        checkQA(!AudioApp.accepts(id,category:nil,regular:false))
+    }
+    for id in ["com.apple.controlcenter","com.microsoft.teams2.notificationcenter","local.haykding.Contour.StudioMixInternal","com.google.Chrome.helper","com.apple.controlstrip","com.example.vpn"] {
+        checkQA(!AudioApp.accepts(id,category:nil,regular:true))
+    }
+    checkQA(AudioApp.accepts("org.example.player",category:"public.app-category.music",regular:true))
+    checkQA(!AudioApp.accepts("org.example.helper",category:"public.app-category.video",regular:false))
+    let app=Routing.Process(pid:31,launch:100)
+    let helper=Routing.Process(pid:32,launch:106)
+    let other=Routing.Process(pid:33,launch:108)
+    let rows=[AudioClient(object:4,process:helper,owner:app,name:"Call"),
+              AudioClient(object:8,process:other,owner:other,name:"Call")]
+    let m=Model()
+    let r=m.routing
+    m.simulatedStart={0}
+    r.readClients={rows}
+    let bundle="test.call"
+    r.identifierForOwner={ $0==app ? bundle:"test.other" }
+    r.choose(bundle,name:"Call",exclude:true)
+    let reopened=AppRouting()
+    checkQA(reopened.selected==[bundle:"Call"])
+    let replacement=Routing.Process(pid:31,launch:555)
+    let newer=AudioClient(object:99,process:replacement,owner:replacement,name:"Renamed")
+    reopened.identifierForOwner={ $0==replacement ? bundle:"test.other" }
+    reopened.readClients={[newer,rows[1]]}
+    checkQA(reopened.prepare(m.deviceUID)?.map(\.object)==[99])
+    reopened.reset()
+    reopened.readClients={[rows[1]]}
+    checkQA(reopened.prepare(m.deviceUID)?.isEmpty==true)
+    checkQA(reopened.selected[bundle]=="Call")
+    reopened.reset()
+    reopened.identifierForOwner={ _ in bundle }
+    reopened.readClients={[newer,rows[1]]}
+    checkQA(reopened.prepare(m.deviceUID)?.map(\.object)==[99,8])
+    checkQA(AudioClient.plan(rows+[rows[0]],selected:[app],output:m.deviceUID)==nil)
+    checkQA(AudioClient.plan(nil,selected:[app],output:m.deviceUID)==nil)
+    checkQA(AudioClient.plan(rows,selected:[.init(pid:31,launch:99)],output:m.deviceUID)==nil)
+    m.startLive()
+    checkQA(m.live && r.applied==[rows[0]])
+    checkQA(r.applied[0].descriptor.ownerLaunch==100 && r.applied[0].descriptor.object==4)
+    r.validate(rows,model:m)
+    checkQA(m.live)
+    r.validate([rows[1]],model:m)
+    checkQA(!m.live && r.applied.isEmpty && m.failure==nil)
+    r.readClients={nil}
+    m.startLive()
+    checkQA(!m.live && m.stoppedReason?.contains("unavailable")==true)
+    r.choose(bundle,name:"Call",exclude:false)
+    checkQA(AppRouting().selected.isEmpty)
+    m.startLive()
+    checkQA(m.live && r.applied.isEmpty)
+    r.readVoice={_ in true}
+    m.tick()
+    checkQA(!m.live && r.interruptedUID==m.deviceUID && m.failure==nil)
+    m.resumeRouting()
+    checkQA(!m.live)
+    r.readVoice={_ in nil}
+    m.tick()
+    m.resumeRouting()
+    checkQA(!m.live && r.voice)
+    r.readVoice={_ in false}
+    m.tick()
+    checkQA(!m.live && !r.voice)
+    m.resumeRouting()
+    checkQA(m.live)
+    m.toggle()
+    r.readVoice={_ in true}
+    m.tick()
+    r.readVoice={_ in false}
+    m.tick()
+    m.resumeRouting()
+    checkQA(!m.live && m.stoppedManually && r.interruptedUID==nil)
+    m.startLive()
+    r.readVoice={_ in true}
+    m.tick()
+    r.readVoice={_ in false}
+    m.cancelRoutingResume()
+    m.tick()
+    m.resumeRouting()
+    checkQA(m.stoppedManually && !m.live && r.interruptedUID==nil)
+    m.startLive()
+    r.readVoice={_ in true}
+    m.tick()
+    r.readVoice={_ in false}
+    m.changeOutput(id:77,sr:48000,name:"Speakers",uid:"other")
+    m.resumeRouting()
+    checkQA(!m.live && r.interruptedUID==nil)
+    print("PASS routing preview: helper ownership, stale launches, churn, voice mode, manual stop and wrong output")
+}
+
 @MainActor private func recoveryQA(){
     let m=Model()
     let dac=AudioRoute(id:777,uid:"private-uid",rate:48000)
@@ -507,7 +600,7 @@ private func regionalQA(_ hd:[SourceCurve]) {
     var longName=Profile.hd
     longName.name=String(repeating:"Long preset name ",count:8)
     checkQA(restored.assign(longName,to:"qa-main",name:restored.device))
-    let view=NSHostingView(rootView:DevicesView(m:restored).frame(width:710,height:500))
+    let view=NSHostingView(rootView:StudioDevices(m:restored,p:StudioPalette(dark:false)).frame(width:710,height:500))
     let window=NSWindow(contentRect:NSRect(x:0,y:0,width:710,height:500),styleMask:.titled,backing:.buffered,defer:false)
     window.title="Devices"
     window.contentView=view
@@ -516,7 +609,7 @@ private func regionalQA(_ hd:[SourceCurve]) {
     RunLoop.main.run(until:Date().addingTimeInterval(0.25))
     view.layoutSubtreeIfNeeded()
     for (label,size) in [("minimum",CGSize(width:710,height:500)),("default",CGSize(width:770,height:570))] {
-        view.rootView=DevicesView(m:restored).frame(width:size.width,height:size.height)
+        view.rootView=StudioDevices(m:restored,p:StudioPalette(dark:false)).frame(width:size.width,height:size.height)
         window.setContentSize(size)
         view.layoutSubtreeIfNeeded()
         let image=view.bitmapImageRepForCachingDisplay(in:view.bounds)!
@@ -524,6 +617,20 @@ private func regionalQA(_ hd:[SourceCurve]) {
         try! image.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/qa-devices-\(label).png"))
     }
     window.orderOut(nil)
+    // Catalog IDs identify the exact source and fixture, even for a generic DAC.
+    let entry=Headphones.entries.first{$0.model.contains("WH-1000XM5")}!
+    let choice=StudioAssignmentSource.catalog(entry.id)
+    let prior=restored.state
+    checkQA(choice.resolve(restored)==entry.profile && choice.resolve(restored) != StudioAssignmentSource.current.resolve(restored))
+    checkQA(StudioAssignmentSource.catalog("missing").resolve(restored)==nil)
+    checkQA(restored.assign(choice.resolve(restored),to:"qa-other",name:restored.device))
+    checkQA(restored.state==prior && restored.currentAssignment?.profile==longName)
+    let reload=Model()
+    checkQA(reload.recallDevice("qa-other") && reload.profile.headphoneID==entry.id)
+    checkQA(reload.deviceNotes["qa-other"]?.manual==ManualDAC(volume:-18,gain:.low))
+    checkQA(!reload.recallDevice("unknown") && reload.currentAssignment==nil)
+    checkQA(reload.recallDevice("qa-main") && reload.profile==longName)
+    print("PASS: catalog preview, independent same-name outputs, headphone recall and unassigned output")
     var mixed=try! JSONSerialization.jsonObject(with:snapshots!) as! [String:Any]
     mixed["newer"]=["unknown":true]
     let invalid=try! JSONSerialization.data(withJSONObject:mixed)
@@ -723,90 +830,36 @@ private func regionalQA(_ hd:[SourceCurve]) {
     m.showLevels=true
     m.parametricOpen=false
     m.editingPersonal=false
-    for mode in Workspace.allCases {
-        m.workspace=mode
-        let size=CGSize(width:845,height:m.compactListen ? 380:695)
-        let view=NSHostingView(rootView:Editor(m:m)
-            .environment(\.accessibilityEnabled,true)
+    for dark in [false,true] {
+        m.studioDark=dark
+        let p=StudioPalette(dark:dark)
+        let lower=min(luminance(NSColor(p.panel)),luminance(NSColor(p.ink)))
+        let upper=max(luminance(NSColor(p.panel)),luminance(NSColor(p.ink)))
+        checkQA((upper+0.05)/(lower+0.05)>=4.5)
+        m.studioLayout(true)
+        let size=CGSize(width:930,height:870)
+        let view=NSHostingView(rootView:Editor(m:m).environment(\.accessibilityEnabled,true)
             .environment(\._accessibilityReduceMotion,true)
             .environment(\._accessibilityReduceTransparency,true)
             .environment(\._accessibilityDifferentiateWithoutColor,true)
-            .environment(\._colorSchemeContrast,.increased)
-            .frame(width:size.width,height:size.height))
-        let window=NSWindow(contentRect:CGRect(origin:.zero,size:size),styleMask:[.titled,.resizable],backing:.buffered,defer:false)
-        window.appearance=NSAppearance(named:.accessibilityHighContrastDarkAqua)
-        window.contentView=view
+            .environment(\._colorSchemeContrast,.increased).frame(width:size.width,height:size.height))
+        let w=NSWindow(contentRect:CGRect(origin:.zero,size:size),styleMask:.borderless,backing:.buffered,defer:false)
+        w.contentView=view
+        w.alphaValue=0
+        w.orderBack(nil)
+        RunLoop.main.run(until:Date().addingTimeInterval(0.18))
         view.layoutSubtreeIfNeeded()
-        window.recalculateKeyViewLoop()
-        RunLoop.main.run(until:Date(timeIntervalSinceNow:0.08))
-        let fields=descendants(view,PrecisionField.Field.self)
-        let sliders=descendants(view,PersonalGainSlider.Control.self)
-        checkQA(fields.count==4 && sliders.count==3)
-        checkQA(Set(fields.compactMap{$0.accessibilityLabel()}).count==4)
-        for field in fields {
-            checkQA(field.accessibilityRole() == .textField && field.accessibilityValue() != nil && field.accessibilityHelp() != nil)
-            checkQA(field.isEnabled && field.acceptsFirstResponder)
+        let dials=descendants(view,StudioRotary.Control.self)
+        checkQA(dials.count==5 && Set(dials.compactMap{$0.accessibilityLabel()}).count==5)
+        for d in dials {
+            checkQA(d.accessibilityValueDescription()?.contains("dB")==true)
+            checkQA(w.makeFirstResponder(d))
         }
-        for control in sliders {
-            guard let cell=control.accessibilityChildren()?.first as? NSSliderCell else {checkQA(false);return}
-            checkQA(cell.accessibilityRole() == .slider && cell.accessibilityLabel() == control.accessibilityLabel())
-            checkQA(cell.accessibilityValueDescription() == String(format:"%+.2f dB",control.doubleValue))
-        }
-        // AppKit walks the upper frequency row, then the three gains left to right.
-        func keyLoop(backwards: Bool) -> [String] {
-            var order=[String]()
-            var next:NSView?=fields[0]
-            for _ in 0..<256 {
-                guard let item=next else { break }
-                if let field=item as? PrecisionField.Field { order.append(field.config.label) }
-                next=backwards ? item.previousKeyView : item.nextKeyView
-                if next === fields[0] { break }
-            }
-            return order
-        }
-        let order=keyLoop(backwards:false)
-        print("Tab order",mode.rawValue,order)
-        checkQA(order==["Bass gain in dB","Mid gain in dB","Treble gain in dB","Mid frequency in Hz"])
-        checkQA(keyLoop(backwards:true)==[order[0]]+order.dropFirst().reversed())
-        let original=m.state
-        checkQA(window.makeFirstResponder(fields[0]))
-        guard let editor=window.firstResponder as? NSTextView else {checkQA(false);return}
-        checkQA(editor.allowsUndo)
-        editor.selectAll(nil)
-        editor.insertText("4",replacementRange:editor.selectedRange())
-        UtilityCommands.performEdit(false,model:m,window:window)
-        checkQA(m.state==original && editor.string != "4")
-        UtilityCommands.performEdit(true,model:m,window:window)
-        checkQA(m.state==original && editor.string=="4")
-        checkQA(fields[0].control(fields[0],textView:editor,doCommandBy:#selector(NSResponder.cancelOperation(_:))))
-        window.makeFirstResponder(nil)
-        checkQA(m.state==original)
-        guard let meter=descendants(view,StereoMeterView.Display.self).first else {checkQA(false);return}
-        checkQA(meter.accessibilityRole() == .button && meter.accessibilityLabel() != nil)
-        checkQA(meter.accessibilityValue() as? String == "No signal")
-        var reading=LevelReading()
-        reading.post.left=ChannelLevel(peak:1,power:0.4,truePeak:1.1,maximum:1.1,overload:1)
-        meter.consume(reading,1)
-        checkQA((meter.accessibilityValue() as? String)?.contains("overload")==true)
-        meter.keyDown(with:NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,
-            windowNumber:window.windowNumber,context:nil,characters:" ",charactersIgnoringModifiers:" ",isARepeat:false,keyCode:49)!)
-        checkQA(meter.accessibilityValue() as? String=="No signal")
-        if mode != .listen {
-            let legends=descendants(view,LegendControl.Button.self)
-            checkQA(legends.count>=3 && legends.allSatisfy{$0.accessibilityLabel() != nil && $0.accessibilityValue() != nil})
-            checkQA(descendants(view,Tracking.Surface.self).first?.opaqueHelp==true)
-            let visible=m.visibleCurves
-            legends[0].performClick(nil)
-            checkQA(m.visibleCurves != visible)
-            legends[0].performClick(nil)
-            checkQA(m.visibleCurves == visible && m.state == original)
-        }
-        let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds)!
-        view.cacheDisplay(in:view.bounds,to:bitmap)
-        try! bitmap.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/ax-"+mode.rawValue+".png"))
-        window.contentView=nil
+        checkQA(descendants(view,StudioGraphSurface.self).count==1)
+        checkQA(descendants(view,MixRotary.Control.self).count==6)
+        w.orderOut(nil)
     }
-    print("PASS: accessible names, values, Tab traversal, text undo/redo, Escape, meter state, contrast and differentiated graph lines in three views.")
+    print("PASS Studio focus, rotary labels, values, graph and contrast in both appearances")
 }
 
 @MainActor private func integrationQA() {
@@ -887,6 +940,7 @@ private func regionalQA(_ hd:[SourceCurve]) {
         defer {settings.removePersistentDomain(forName:qaDomain)}
         storageQA()
         recoveryQA()
+        routingQA()
         return
     }
     defer { settings.removePersistentDomain(forName:qaDomain) }
@@ -964,10 +1018,10 @@ private func regionalQA(_ hd:[SourceCurve]) {
         five.personal![3].gain=2
         five.usePersonal=true
         m.profile.toneSettings=five
-        let gain=PersonalPanel(m:m).binding(1,\.gain,10)
-        trial("five compact"){gain.wrappedValue=$0/10}
+        let gain=DialTarget(m,1)
+        trial("Studio five bands"){gain.set($0/10,on:m)}
         m.editingPersonal=true
-        trial("five editor"){gain.wrappedValue = -$0/10}
+        trial("Studio five return"){gain.set(-$0/10,on:m)}
         m.toneEditing(false)
         checkQA(m.profile.toneSettings.personal?[1].gain == -3.5 && Profile.working==m.profile)
         checkQA(m.baseRevision==base && m.plotRevision>before)
@@ -993,176 +1047,48 @@ private func regionalQA(_ hd:[SourceCurve]) {
         m.parametricOpen=false
         m.editingPersonal=true
         RunLoop.main.run(until:Date(timeIntervalSinceNow:0.5))
-        typealias Gain=PersonalGainSlider.Control
-        func controls(_ view:NSView)->[Gain]{
-            if let slider=view as? Gain {return [slider]}
-            return view.subviews.flatMap{controls($0)}
+        func find<T:NSView>(_ v:NSView,_ type:T.Type)->[T] {
+            if let item=v as? T {return [item]}
+            return v.subviews.flatMap{find($0,type)}
         }
-        let sliders=NSApp.windows.compactMap{$0.contentView}.flatMap{controls($0)}
-        checkQA(sliders.count==5)
-        func fields(_ view:NSView)->[NSTextField]{
-            if let field=view as? NSTextField,field.isEditable {return [field]}
-            return view.subviews.flatMap{fields($0)}
-        }
-        func checkFields(){
-            RunLoop.main.run(until:Date(timeIntervalSinceNow:0.08))
-            let displayed=fields(sliders[0].window!.contentView!).map{try? format.parse($0.stringValue)}
-            let expected=m.profile.toneSettings.personalBands.flatMap{[$0.hz,$0.gain,$0.q]}
-            checkQA(displayed.count==15 && displayed.elementsEqual(expected.map{Optional($0)}))
-        }
-        let numbers=fields(host).compactMap{$0 as? PrecisionField.Field}
-        checkQA(numbers.count==15 && numbers.allSatisfy{!($0.accessibilityLabel() ?? "").isEmpty && $0.isEditable})
-        checkQA(numbers.map{$0.config.label}.prefix(3).elementsEqual(["Sub-bass Hz","Sub-bass gain in dB","Sub-bass Q factor"]))
-        for (index,slider) in sliders.enumerated() {
-            let start=m.state, count=m.history.past.count
-            let response=m.prediction.map{$0.0}
-            let before=m.profile.toneSettings.personalBands.map{$0.gain}
-            let owner=slider.window!
-            checkQA(owner === window && slider.isEnabled && slider.numberOfTickMarks==0)
-            func mouse(_ type:NSEvent.EventType,_ fraction:Double,_ clicks:Int=1)->NSEvent {
-                let location=slider.convert(NSPoint(x:slider.bounds.width*fraction,y:slider.bounds.midY),to:nil)
-                return NSEvent.mouseEvent(with:type,location:location,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:owner.windowNumber,context:nil,eventNumber:0,clickCount:clicks,pressure:1)!
-            }
-            var intermediate=Set<Double>()
-            owner.sendEvent(mouse(.leftMouseDown,0.5))
-            for step in 1...24 {
-                owner.sendEvent(mouse(.leftMouseDragged,0.5+Double(step)/80))
-                RunLoop.main.run(until:Date(timeIntervalSinceNow:0.008))
-                for (old,new) in zip(before,m.profile.toneSettings.personalBands.map({$0.gain})) where old != new {
-                    intermediate.insert(new)
-                }
-            }
-            owner.sendEvent(mouse(.leftMouseUp,0.83+0.01*Double(index)))
-            checkFields()
-            let after=m.profile.toneSettings.personalBands.map{$0.gain}
-            let delta=zip(before,after).filter{$0 != $1}
-            print("Distinct intermediate gains",intermediate.count,"final gains",after)
-            checkQA(intermediate.count>=3 && delta.count==1 && delta[0].1>4 && !intermediate.contains(delta[0].1))
-            checkQA(delta[0].1==(slider.doubleValue*10).rounded()/10 && Profile.working==m.profile)
-            let final=m.state
-            checkQA(m.history.past.count==count+1)
-            m.travel(redo:false)
-            checkQA(m.state==start && m.prediction.map{$0.0}==response)
-            m.travel(redo:true)
-            checkQA(m.state==final)
-            if index==4 {
-                owner.sendEvent(mouse(.leftMouseDown,0.5,2))
-                owner.sendEvent(mouse(.leftMouseUp,0.5,2))
-                checkFields()
-                var expected=after
-                expected[index]=0
-                checkQA(m.profile.toneSettings.personalBands.map{$0.gain}==expected && Profile.working==m.profile)
-            }
-        }
-        let panel=PersonalPanel(m:m)
-        panel.binding(0,\.gain,10).wrappedValue=3.5
-        panel.binding(1,\.gain,10).wrappedValue = -1.1
-        panel.binding(2,\.hz,1).wrappedValue=925
-        panel.binding(4,\.q,1000).wrappedValue=0.85
-        checkFields()
-        m.profile.toneSettings=tone
-        checkFields()
-        func surface(_ v:NSView)->Tracking.Surface? {
-            if let plot=v as? Tracking.Surface {return plot}
-            for child in v.subviews {if let found=surface(child) {return found}}
-            return nil
-        }
-        m.editToneCurves=true
-        m.showFilters=true
-        m.zoom=3
+        let dials=find(host,StudioRotary.Control.self)
+        let graph=find(host,StudioGraphSurface.self).first!
+        checkQA(dials.count==5)
         let original=m.profile.bands
-        func dragTone(_ i:Int,_ dx:Double,_ dy:Double,_ flags:NSEvent.ModifierFlags=[],cancel:Bool=false){
-            RunLoop.main.run(until:Date(timeIntervalSinceNow:0.07))
-            let plot=surface(host)!,scale=plot.scale!
-            let p=scale.tonePoint(m.toneBand(i)!)
-            func send(_ type:NSEvent.EventType,_ point:CGPoint){
-                let location=plot.convert(point,to:nil)
-                window.sendEvent(NSEvent.mouseEvent(with:type,location:location,modifierFlags:flags,timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)!)
-            }
-            let editCount=m.history.past.count
-            send(.leftMouseDown,p)
-            checkQA(m.selectedTone==i && m.dragAxis==scale.axis)
-            let end=CGPoint(x:p.x+dx,y:p.y+dy)
-            send(.leftMouseDragged,end)
-            if cancel {
-                let listener=InspectKeys.Listener()
-                listener.model=m
-                host.addSubview(listener)
-                let escape=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:53)!
-                checkQA(listener.handle(escape))
-                listener.removeFromSuperview()
-            }
-            send(.leftMouseUp,end)
-            checkQA(m.dragAxis==nil && Profile.working==m.profile && m.profile.bands==original)
-            checkQA(m.history.past.count==editCount+(cancel ? 0:1))
+        func mouse(_ type:NSEvent.EventType,_ at:CGPoint,_ flags:NSEvent.ModifierFlags=[],_ count:Int=1)->NSEvent {
+            NSEvent.mouseEvent(with:type,location:at,modifierFlags:flags,timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:0,clickCount:count,pressure:1)!
         }
+        for dial in dials {
+            let p=dial.convert(CGPoint(x:dial.bounds.midX,y:dial.bounds.midY),to:nil)
+            let end=CGPoint(x:p.x,y:p.y+30)
+            dial.mouseDown(with:mouse(.leftMouseDown,p))
+            dial.mouseDragged(with:mouse(.leftMouseDragged,end))
+            dial.mouseUp(with:mouse(.leftMouseUp,end))
+            checkQA(abs(dial.doubleValue-2)<0.001)
+            host.layoutSubtreeIfNeeded()
+        }
+        checkQA(m.profile.toneSettings.personalBands.allSatisfy{$0.gain==2})
+        m.flushWorking()
+        checkQA(Profile.working==m.profile)
         for i in 0..<5 {
-            let old=m.profile.toneSettings.personalBands
-            dragTone(i,12,i%2==0 ? -18:18)
-            let new=m.profile.toneSettings.personalBands
-            checkQA(new[i].hz>old[i].hz && new[i].gain != 0 && zip(old,new).filter{$0 != $1}.count==1)
-            checkFields()
+            let before=m.toneBand(i)!
+            let at=graph.convert(graph.handlePoint(i)!,to:nil)
+            let end=CGPoint(x:at.x+18,y:at.y+16)
+            graph.mouseDown(with:mouse(.leftMouseDown,at))
+            graph.mouseDragged(with:mouse(.leftMouseDragged,end))
+            checkQA(m.toneBand(i)!.hz>before.hz)
+            graph.cancelOperation(nil)
+            checkQA(m.toneBand(i)==before)
+            graph.mouseDown(with:mouse(.leftMouseDown,at,.shift))
+            graph.mouseDragged(with:mouse(.leftMouseDragged,end,.shift))
+            graph.mouseUp(with:mouse(.leftMouseUp,end,.shift))
+            checkQA(m.toneBand(i)!.hz==before.hz && m.toneBand(i)!.gain != before.gain)
+            m.travel(redo:false)
+            host.layoutSubtreeIfNeeded()
         }
-        let mid=m.toneBand(2)!
-        dragTone(2,20,-48,.option)
-        checkQA(m.toneBand(2)?.q==2*mid.q && m.toneBand(2)?.hz==mid.hz && m.toneBand(2)?.gain==mid.gain)
-        checkFields()
-        let savedTone=m.profile.toneSettings
-        dragTone(2,15,-12,cancel:true)
-        checkQA(m.profile.toneSettings==savedTone)
-        let graph=surface(host)!
-        let center=graph.scale!.tonePoint(m.toneBand(2)!)
-        let doubleClick=NSEvent.mouseEvent(with:.leftMouseDown,location:graph.convert(center,to:nil),
-            modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:0,clickCount:2,pressure:1)!
-        let priorBand=m.toneBand(2)!
-        graph.mouseDown(with:doubleClick)
-        checkQA(m.toneBand(2)?.gain==0 && m.toneBand(2)?.q==priorBand.q && m.toneBand(2)?.hz==priorBand.hz)
-        m.travel(redo:false)
-        checkQA(m.profile.toneSettings==savedTone)
-        graph.cursorPoint=center
-        graph.updateHit([])
-        checkQA(m.hoveredTone==2)
-        let menu=graph.bandMenu(center)!
-        checkQA(!menu.item(withTag:0)!.isEnabled)
-        func action(_ tag:Int){graph.bandAction(menu.item(withTag:tag)!)}
-        action(1)
-        checkQA(m.toneDialog?.band==m.toneBand(2))
-        m.toneDialog=nil
-        action(4)
-        checkQA(m.profile.toneSettings.muted(2) && Profile.working==m.profile && m.profile.toneSettings.filters.count==4)
-        action(4)
-        checkQA(m.profile.toneSettings==savedTone)
-        action(2)
-        checkQA(m.toneBand(2)?.gain==0 && m.toneBand(2)?.hz==mid.hz)
-        action(3)
-        checkQA(m.toneBand(2)==Tone().personalBands[2])
-        m.profile.toneSettings=savedTone
-        graph.cursorPoint=nil
-        graph.updateHit([])
-        checkQA(m.hoveredTone==nil)
-        snapshot("personal-curves",840,830)
-        snapshot("curve-help",845,695)
-        let guide=NSHostingView(rootView:ShortcutGuide())
-        let helpWindow=NSWindow(contentRect:CGRect(origin:.zero,size:guide.fittingSize),styleMask:.borderless,backing:.buffered,defer:false)
-        helpWindow.contentView=guide
-        guide.layoutSubtreeIfNeeded()
-        let bitmap=guide.bitmapImageRepForCachingDisplay(in:guide.bounds)!
-        guide.cacheDisplay(in:guide.bounds,to:bitmap)
-        try! bitmap.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/qa-shortcuts.png"))
-        print("PASS: curve hover, menu actions, reversible mute, Escape drag rollback.")
-        dragTone(2,40,-200,.shift)
-        checkQA(m.toneBand(2)?.gain==9 && m.toneBand(2)?.hz==mid.hz)
-        m.profile.toneSettings=Tone()
-        dragTone(0,40,-12)
-        checkQA(m.toneBand(0)?.hz==120 && m.profile.toneSettings.bass>0)
-        dragTone(2,30,10)
-        checkQA(m.profile.toneSettings.midHz>1000 && m.profile.toneSettings.mid<0)
-        m.editToneCurves=false
-        checkQA(m.showFilters && m.plotAxis==DBAxis(zoom:3))
-        print("PASS: Personal graph drags, Q, Shift, Simple, saved settings and separate parametric controls.")
-        m.editingPersonal=false
+        checkQA(m.profile.bands==original && m.transaction==nil)
         window.orderOut(nil)
-        print("PASS: five inline drags, persistence and all 15 displayed fields after edits and reset.")
+        print("PASS five Studio dial drags, persistence, frequency, Shift, graph cancellation, undo and separate parametric bands")
         return
     }
     if CommandLine.arguments.contains("--bench") {
@@ -1178,16 +1104,6 @@ private func regionalQA(_ hd:[SourceCurve]) {
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:width,height:height),styleMask:CommandLine.arguments.contains("--everyday") ? [.titled,.resizable]:[.borderless],backing:.buffered,defer:false)
         window.contentView=view
         view.layoutSubtreeIfNeeded()
-        if name=="curve-help" {
-            func hover(_ v:NSView){
-                if let s=v as? Tracking.Surface {
-                    s.cursorPoint=s.scale!.tonePoint(m.toneBand(2)!)
-                    s.hit=2
-                }
-                v.subviews.forEach(hover)
-            }
-            hover(view)
-        }
         if name.hasPrefix("visual-"){
             func inject(_ v:NSView){
                 if let display=v as? StereoMeterView.Display {
@@ -1220,7 +1136,7 @@ private func regionalQA(_ hd:[SourceCurve]) {
         m.showGuide=false
         checkQA(!m.live && m.message.isEmpty)
         checkQA(Workspace.initial == .expert)
-        checkQA(RunningCopy.identity.contains("1.10.0 (1100) · Preview"))
+        checkQA(RunningCopy.identity == "Contour 1.11.0 (110113) · Studio Edition Preview")
         func testPrecision() {
             let box = NumberBox(value:Binding(get:{m.profile.bands[0].gain},set:{m.profile.bands[0].gain=$0}),
                                 limits:-24...24,step:0.1,label:"Gain",owner:m)
@@ -1387,11 +1303,11 @@ private func regionalQA(_ hd:[SourceCurve]) {
         snapshot("listen",930,410)
         m.toggleBypass()
         for mode in Workspace.allCases {
-            m.workspace=mode
+            m.workspace=mode;m.showStudio(mode.destination)
             checkQA(Workspace.initial==mode && m.state==unchanged && m.bypassed && !m.live)
-            snapshot("everyday-"+mode.rawValue,930,m.compactListen ? 410:870)
+            snapshot("everyday-"+mode.rawValue,930,mode == .listen ? 410:870)
             m.profile.name=String(repeating:"Long headphone model ",count:6)
-            snapshot("minimum-"+mode.rawValue,845,m.compactListen ? 380:695)
+            snapshot("minimum-"+mode.rawValue,845,mode == .listen ? 380:695)
             m.profile.name=unchanged.profile.name
         }
         m.expanded=true
@@ -1488,7 +1404,6 @@ private func regionalQA(_ hd:[SourceCurve]) {
         snapshot("inspect",930,870)
         NSApp.sendEvent(key(.keyUp))
         m.rate=44100
-        let panel=PersonalPanel(m:m)
         var tone=Tone()
         tone.personal=tone.personalBands
         tone.usePersonal=true
@@ -1504,32 +1419,32 @@ private func regionalQA(_ hd:[SourceCurve]) {
             checkQA(abs(actual.a2-(1-alpha)/(1+alpha))<1e-10)
         }
         for (i,band) in tone.personalBands.enumerated(){
-            panel.hover(i,true)
+            m.hoveredTone=i
             NSApp.sendEvent(key(.keyDown))
             expectInspect(band.hz,band.q)
             NSApp.sendEvent(key(.keyUp))
-            panel.hover(i,false)
+            m.hoveredTone=nil
             checkQA(inspectTestFilter().b0==0)
         }
         checkQA(m.profile.toneSettings==tone && m.selected==selected)
-        panel.binding(3,\.hz,1).wrappedValue=3481
-        panel.binding(3,\.q,1000).wrappedValue=2.375
+        DialTarget(m,3).set(3481,on:m,key:\.hz)
+        DialTarget(m,3).set(2.375,on:m,key:\.q)
         NSApp.sendEvent(key(.keyDown))
         expectInspect(3481,2.375)
         for i in [4,0,3,2,1] {
-            panel.hover(i,true)
+            m.hoveredTone=i;m.previewInspect(i)
             let band=m.profile.toneSettings.personalBands[i]
             expectInspect(band.hz,band.q)
-            panel.hover(i,false)
+            m.hoveredTone=nil
         }
         NSApp.sendEvent(key(.keyUp))
         m.profile.toneSettings=Tone(midHz:830)
         for (i,hz,q) in [(0,120.0,0.707),(2,830.0,0.8),(4,4000.0,0.707)] {
-            panel.hover(i,true)
+            m.hoveredTone=i
             NSApp.sendEvent(key(.keyDown))
             expectInspect(hz,q)
             NSApp.sendEvent(key(.keyUp))
-            panel.hover(i,false)
+            m.hoveredTone=nil
         }
         for b in [preset.bands[3],preset.bands[0]] {
             m.selected=b.id
@@ -1571,10 +1486,10 @@ private func regionalQA(_ hd:[SourceCurve]) {
             let original = settledSize()
             m.editToneCurves = true
             let editing = settledSize()
-            checkQA(editing.height > 0 && editing.height < original.height && editing.width == original.width)
+            checkQA(editing.height>0 && editing==original)
             m.editToneCurves = false
             checkQA(settledSize() == original && m.profile == initial)
-            print("PASS: curve guide opens and restores plot geometry without changing tuning.")
+            print("PASS: Studio graph keeps its geometry and tuning across legacy edit preferences.")
         }
         let legend=NSHostingView(rootView:PlotTools(m:m).legend(.predicted))
         let legendWindow=NSWindow(contentRect:CGRect(origin:.zero,size:legend.fittingSize),styleMask:.borderless,backing:.buffered,defer:false)
@@ -1688,7 +1603,6 @@ private func regionalQA(_ hd:[SourceCurve]) {
     }
     if CommandLine.arguments.contains("--listening") {
         let hybrid=CommandLine.arguments.contains("--hybrid")
-        if hybrid {m.changeEditor(true)}
         func labShots(_ page:String){
             guard hybrid else {return}
             for dark in [false,true] {
@@ -1779,12 +1693,13 @@ private func regionalQA(_ hd:[SourceCurve]) {
         checkQA(abs(initial-comparisonTestGain())<0.0001)
         m.startBlind();_=settle();m.listen(.x);m.cancelBlind()
         checkQA(abs(initial-comparisonTestGain())<0.0001 && m.blind==nil)
+        if hybrid {m.checkPreferenceQA()}
         checkQA(m.state==before && m.other?.profile==other && m.history.past.count==history)
         checkQA(prefs.isEqual(to:settings.persistentDomain(forName:qaDomain)!))
         let size=NSSize(width:845,height:380)
         let window=NSWindow(contentRect:NSRect(origin:.zero,size:size),styleMask:[.titled,.closable],backing:.buffered,defer:false)
         window.isReleasedWhenClosed=false
-        let path=NSHostingView(rootView:SignalPath(m:m,meter:m.peakMeter).background(Color(white:0.068)).preferredColorScheme(.dark))
+        let path=NSHostingView(rootView:StudioInspector(m:m))
         window.contentView=path
         window.setContentSize(NSSize(width:610,height:570))
         path.layoutSubtreeIfNeeded()
@@ -1858,6 +1773,35 @@ private func regionalQA(_ hd:[SourceCurve]) {
         return
     }
     if CommandLine.arguments.contains("--levels") {
+        checkQA(PreampEditor.decibels(-6.4,locale:Locale(identifier:"de_DE"))=="-6,40 dB")
+        checkQA(PreampEditor.decibels(1.25,locale:Locale(identifier:"en_US"))=="+1.25 dB")
+        let meter=StereoMeterView.Display()
+        // A real window may stay occluded for the entire run, e.g. on a locked Mac.
+        final class MeterWindow:NSWindow {
+            var exposed=false {
+                didSet {NotificationCenter.default.post(name:NSWindow.didChangeOcclusionStateNotification,object:self)}
+            }
+            override var occlusionState:NSWindow.OcclusionState {exposed ? [.visible] : []}
+        }
+        let host=MeterWindow(contentRect:NSRect(x:0,y:0,width:80,height:160),styleMask:.borderless,backing:.buffered,defer:false)
+        host.contentView=meter
+        meter.configure(true,false,false)
+        checkQA(!meter.polling)
+        host.exposed=true
+        func settleMeter(){RunLoop.main.run(until:Date(timeIntervalSinceNow:0.12))}
+        settleMeter()
+        checkQA(meter.polling)
+        meter.isHidden=true
+        settleMeter()
+        checkQA(!meter.polling)
+        meter.isHidden=false
+        settleMeter()
+        checkQA(meter.polling)
+        host.exposed=false
+        settleMeter()
+        checkQA(!meter.polling)
+        host.contentView=nil
+        print("PASS: localized gain and visible, hidden, resumed and occluded meter scheduling.")
         var strip=StereoMeterView.Strip()
         strip.update(ChannelLevel(peak:1,power:0.01,truePeak:1,maximum:1,overload:0),1,0)
         checkQA(strip.peak==0 && strip.hold==0 && abs(strip.rms+20)<0.001)
@@ -2508,7 +2452,7 @@ private func regionalQA(_ hd:[SourceCurve]) {
     checkQA(search.matches.count==3)
     guard let sony=Headphones.item(search.selection) else {checkQA(false);return}
     checkQA(sony.model=="Sony WH-1000XM5")
-    let browser=LibraryBrowser(search:search,m:m)
+    let browser=DeviceProfilePicker(search:search,m:m,close:{}){_ in}
     let browserHost=NSHostingView(rootView:browser)
     let browserWindow=NSWindow(contentRect:CGRect(origin:.zero,size:browserHost.fittingSize),styleMask:[.borderless],backing:.buffered,defer:false)
     browserWindow.contentView=browserHost

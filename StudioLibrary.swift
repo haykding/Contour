@@ -34,6 +34,8 @@ struct StudioLibrary:View {
     @LibraryState private var replacement:Replacement?
     @LibraryState private var brands=false
     @LibraryState private var details=false
+    @LibraryState private var measurements=false
+    @LibraryState private var editing:HeadphoneEntry?
 
     init(m:Model,p:StudioPalette) {
         self.m=m
@@ -110,6 +112,9 @@ struct StudioLibrary:View {
             if !current.contains(where:{$0==search.selection}) {search.selection=current.first}
         }
         .onDisappear {m.endAudition()}
+        .sheet(item:$editing) { entry in
+            StudioCopyEditor(m:m,entry:entry,p:p)
+        }
         .confirmationDialog("Replace the tuning in "+m.slotName+"?",isPresented:Binding(
             get:{replacement != nil},set:{if !$0 {replacement=nil}}),titleVisibility:.visible,presenting:replacement){ request in
             Button("Use "+request.source.model,role:.destructive){commit(request)}
@@ -120,7 +125,8 @@ struct StudioLibrary:View {
     private func catalog(_ ids:[String],_ wide:Bool)->some View {
         VStack(alignment:.leading,spacing:wide ? 14:10) {
             HStack {
-                Text("Headphone library").font(.system(size:wide ? 21:18,weight:.bold))
+                Text("Headphones").font(.system(size:wide ? 21:18,weight:.bold))
+                StudioSectionHelp(title:"Headphones",text:"Select a source to preview its preset. Edit a copy without changing playback. Audition temporarily replaces the sound when Live EQ is on. Auto Flat requires a compatible measurement.",p:p)
                 Spacer()
                 badge(Headphones.entries.count.formatted()+" presets",p.soft)
             }
@@ -173,14 +179,44 @@ struct StudioLibrary:View {
 
     private static let art=Bundle.main.url(forResource:"StudioHeadset",withExtension:"png").flatMap(NSImage.init(contentsOf:))
 
+    @ViewBuilder private func sourcePicker(_ entry:HeadphoneEntry) -> some View {
+        let choices=(CalibrationCatalog.groups[entry.model] ?? []).filter {
+            $0.brand==entry.brand && $0.studioCanFit && $0.id != entry.id
+        }
+        if choices.isEmpty || m.audition != nil {
+            Text(entry.source+" · "+entry.fixture).font(.callout).foregroundStyle(p.soft)
+        } else {
+            Menu(entry.source+" · "+entry.fixture) {
+                ForEach(choices){source in
+                    Button(source.source+" · "+source.fixture) {
+                        // Source-specific searches and pinned filters may hide the requested row.
+                        if !results.contains(source.id) {
+                            if pinned && !m.favorites.contains(source.id) {pinned=false}
+                            if !search.matches.contains(where:{$0.id==source.id}) {search.query=entry.model}
+                        }
+                        search.selection=source.id
+                    }
+                }
+            }.menuStyle(.borderlessButton).fixedSize(horizontal:false,vertical:true)
+            .accessibilityLabel("Preview measurement source")
+            .accessibilityValue(entry.source+" · "+entry.fixture)
+            .help("Preview another measurement for this model. Playback stays unchanged.")
+        }
+    }
+
     private func detail(_ entry:HeadphoneEntry,_ wide:Bool,_ height:CGFloat)->some View {
         let roomy=wide && height>570
         let fit=entry.studioCanFit
         let auditioning=m.audition != nil
         return VStack(alignment:.leading,spacing:roomy ? 14:9) {
             HStack {
-                Text("Preset preview").font(.system(size:wide ? 21:18,weight:.bold))
+                Text("Preview").font(.system(size:wide ? 21:18,weight:.bold))
                 Spacer()
+                if !auditioning {
+                    Button("Edit"){editing=entry}
+                        .help("Edit a copy before loading it")
+                        .accessibilityLabel("Edit a copy of this headphone preset")
+                }
                 Button("Details") { details=true }
                     .popover(isPresented:$details) {
                         PublishedHeadphoneDetails(entry:entry,p:p).id(entry.id).studioPopup(p)
@@ -197,12 +233,12 @@ struct StudioLibrary:View {
                 VStack(alignment:.leading,spacing:4) {
                     Text(entry.brand.uppercased()).font(.system(size:10,weight:.bold)).tracking(1).foregroundStyle(p.soft)
                     Text(entry.model).font(.system(size:wide ? 19:16,weight:.bold)).lineLimit(2).help(entry.model)
-                    Text(entry.source+" · "+entry.fixture).font(.callout).foregroundStyle(p.soft)
+                    sourcePicker(entry)
                 }
             }
             HStack {
                 Capsule().fill(p.accent).frame(width:15,height:3)
-                Text(m.audition?.original != nil || (auditioning && m.bypassed) ? "Preset response · inactive":"Filter response").font(.caption).foregroundStyle(p.soft)
+                Text(auditioning && m.bypassed ? "Preset response · inactive":"Filter response").font(.caption).foregroundStyle(p.soft)
                 Spacer()
                 badge(fit ? "Auto Flat available":"EQ only",fit ? p.signal:p.soft)
             }
@@ -210,30 +246,44 @@ struct StudioLibrary:View {
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
             HStack(spacing:8) {
                 metric("Filters",String(entry.params.count/4),true)
-                metric("Preamp",String(format:"%+.1f dB",entry.preamp),false)
+                metric("Preamp",studioText("%+.1f dB",entry.preamp),false)
                 metric("Source",entry.offset==nil ? "EQ only":"Measured",false)
             }.frame(height:38)
-            Text(auditioning && m.audition?.original != nil ? "Matched dry signal · EQ skipped before protection" :
-                 (CalibrationCatalog.shared.entries[entry.id]?.rig ?? "No bundled measurement for Auto Flat"))
-                .font(.caption).foregroundStyle(p.soft)
+            HStack {
+                if fit, let info=CalibrationCatalog.shared.entries[entry.id] {
+                    Text(info.rig).foregroundStyle(p.soft)
+                    Spacer()
+                    Button("Measurements") {measurements=true}
+                        .accessibilityHint("Inspect or compare bundled measurements without changing playback.")
+                        .help("Inspect or compare bundled measurements without changing playback.")
+                        .popover(isPresented:$measurements) {
+                            StudioMeasurements(entry:entry,p:p).id(entry.id).studioPopup(p)
+                        }
+                } else {
+                    Text("No compatible measurement for Auto Flat").foregroundStyle(p.soft)
+                }
+            }.font(.caption).frame(minHeight:28)
             Divider()
             if auditioning {
                 HStack {
-                    if m.canHearOriginal {
-                        OriginalControl(m:m,p:p)
-                    } else {
-                        Text(m.live ? "Matched bypass":"Preview · Live EQ off").foregroundStyle(p.signal).font(.caption)
-                    }
+                    Text(!m.live ? "Preview · Live EQ off" : m.bypassed ? "Audition · Bypassed":"Auditioning")
+                        .foregroundStyle(p.signal).font(.caption)
                     Spacer()
                     Button("Cancel"){m.endAudition()}.keyboardShortcut(.cancelAction)
+                    if fit {Button("Keep & fit"){use(entry,calibrate:true)}}
                     Button("Keep"){use(entry)}.buttonStyle(StudioKey(p:p,active:true,small:true))
                 }
             } else {
                 HStack(spacing:6) {
                     Button("Audition"){m.beginAudition(entry)}.disabled(m.soloID != nil)
                         .help("Temporarily preview this preset. Live EQ stays off until you start it.")
-                    Button("Use & calibrate"){use(entry,calibrate:true)}.disabled(!fit)
-                        .help("Load into "+m.slotName+" and open the Auto Flat preview.")
+                    let current=m.profile.headphoneID==entry.id
+                    Button("Auto Flat") {
+                        if current {m.showStudio(.flat)}
+                        else {use(entry,calibrate:true)}
+                    }.disabled(!fit || m.soloID != nil)
+                    .help(!fit ? "No compatible measurement" : m.soloID != nil ? "End Solo to open Auto Flat" :
+                            current ? "Preview a fit with your current edits." : "Load into "+m.slotName+" and open Auto Flat.")
                     Spacer(minLength:0)
                     Button("Use preset"){use(entry)}.buttonStyle(StudioKey(p:p,active:true,small:true))
                 }
@@ -341,9 +391,10 @@ struct PublishedHeadphoneDetails:View {
                 VStack(alignment:.leading,spacing:8) {
                     ForEach(entry.publishedFacts,id:\.self) {Text($0).textSelection(.enabled)}
                     Divider()
-                    Text("Preamp "+String(entry.preamp).replacingOccurrences(of:"-",with:"−")+" dB").bold()
-                    Text("A negative preamp leaves headroom for boosted bands. Personal EQ and Auto Flat edits are excluded.")
-                        .foregroundStyle(p.soft)
+                    HStack {
+                        Text("Preamp "+String(entry.preamp).replacingOccurrences(of:"-",with:"−")+" dB").bold()
+                        StudioSectionHelp(title:"Preamp",text:"A negative preamp leaves headroom for boosted bands. The summary includes only the published preset.",p:p)
+                    }
                     Grid(horizontalSpacing:16,verticalSpacing:4) {
                         GridRow {
                             Text("#")
@@ -380,80 +431,209 @@ struct PublishedHeadphoneDetails:View {
     }
 }
 
-struct OriginalControl:View {
+/// An uncommitted copy never becomes the live profile while this sheet is open.
+private struct StudioCopyEditor:View {
     @ObservedObject var m:Model
+    let entry:HeadphoneEntry
     let p:StudioPalette
-    @FocusState private var focused:Bool
-    @LibraryState private var held:UUID?
-    @LibraryState private var timed:UUID?
+    @LibraryState private var owner:EditKey
+    @LibraryState private var original:EditState
+    @LibraryState private var route:UInt32
+    @Environment(\.dismiss) private var dismiss
+    @LibraryState private var draft:Profile
+    @LibraryState private var confirming=false
 
-    private func press(_ down:Bool) {
-        if down {
-            guard held==nil else {return}
-            held=m.beginOriginal()
-        } else if let token=held {
-            held=nil
-            m.endOriginal(token)
-        }
+    init(m:Model,entry:HeadphoneEntry,p:StudioPalette) {
+        self.m=m;self.entry=entry;self.p=p
+        _owner=LibraryState(initialValue:m.key(m.usingB))
+        _original=LibraryState(initialValue:m.state)
+        _route=LibraryState(initialValue:m.route)
+        _draft=LibraryState(initialValue:entry.profile)
     }
-    private func cancel() {
-        press(false)
-        if let token=timed {
-            timed=nil
-            m.endOriginal(token)
-        }
+    private var current:Bool {
+        m.key(m.usingB)==owner && m.route==route && m.state==original &&
+            m.audition==nil && !m.listening && m.transaction==nil
     }
-    private func sample() {
-        if timed != nil {cancel();return}
-        timed=m.beginOriginal()
+    private func loadCopy() {
+        guard current else {return}
+        var copy=draft
+        if copy != entry.profile {
+            copy.auto=true
+            copy.name=entry.model+" · Edited"
+        }
+        m.choose(copy)
+        dismiss()
+        m.showStudio(.parametric)
     }
     var body:some View {
-        HStack(spacing:6) {
-            // Press state drives the momentary path. The normal click on
-            // release must not trigger a second, timed comparison.
-            Button {} label: {
-                Text(m.audition?.original == nil ? "Hold Original":"Original").frame(width:90)
+        VStack(alignment:.leading,spacing:12) {
+            HStack {
+                Text("Edit copy").font(.title2.bold())
+                Text("Preview only").foregroundStyle(p.soft)
+                Spacer()
+                Button("Reset"){draft=entry.profile}.disabled(draft==entry.profile)
             }
-                .buttonStyle(HoldStyle(p:p,active:m.audition?.original != nil,press:press))
-                .focusable()
-                .focused($focused)
-                .onAppear {focused=true}
-                .onKeyPress("o",phases:[.down,.repeat,.up]) { key in
-                    if key.phase == .down && !key.modifiers.isEmpty {return .ignored}
-                    if key.phase != .repeat {press(key.phase == .down)}
-                    return .handled
+            Text(entry.model+" · "+entry.source+" · "+entry.fixture).lineLimit(1).truncationMode(.middle)
+            StudioProfilePlot(profile:draft,rate:owner.rate,p:p).frame(height:150)
+            ScrollView {
+                Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:6) {
+                    GridRow {
+                        Text("On");Text("Filter");Text("Hz");Text("Gain · dB");Text("Q")
+                    }.font(.caption).foregroundStyle(p.soft)
+                    ForEach($draft.bands) { $band in
+                        GridRow {
+                            Toggle("Enable filter",isOn:$band.enabled).labelsHidden()
+                            Text(["Bell","Notch","Low shelf","High shelf"][band.kind])
+                            NumberBox(value:$band.hz,limits:10...m.maxHz,step:1,label:"Frequency in Hz",defaultValue:1000).frame(width:120)
+                            NumberBox(value:$band.gain,limits:-24...24,step:0.1,label:"Gain in dB").frame(width:100).disabled(band.kind==1)
+                            NumberBox(value:$band.q,limits:0.1...30,step:0.01,label:"Q factor",defaultValue:1).frame(width:96)
+                        }
+                    }
                 }
-                .onChange(of:focused) { if !focused {press(false)} }
-                .help("Hold here or hold O while focused. Release to return to the preset.")
-                .accessibilityLabel("Hold Original")
-                .accessibilityValue(m.audition?.original == nil ? "Preset":"Original")
-                .accessibilityHint("Hold O while focused or activate to compare for three seconds.")
-                .accessibilityAction {sample()}
-            Button(action:sample) {
-                Text(timed == nil ? "3 sec":"Return").frame(width:44)
+            }.frame(height:188)
+            HStack {
+                if !current {Text("Tuning or output changed. Reopen this preview.").foregroundStyle(p.accent)}
+                else if draft != entry.profile {Text("Edited copy · Auto preamp").foregroundStyle(p.soft)}
+                Spacer()
+                Button("Cancel"){dismiss()}.keyboardShortcut(.cancelAction)
+                Button("Load to "+m.slotName){
+                    if m.dirty || m.preventSave {confirming=true} else {loadCopy()}
+                }.disabled(!current).buttonStyle(StudioKey(p:p,active:true,small:true))
             }
-                .help("Hear Original for three seconds, then return to the preset.")
-                .accessibilityLabel(timed == nil ? "Hear Original for three seconds":"Return to preset")
-                .disabled(held != nil)
-                .task(id:timed) {
-                    guard let token=timed else {return}
-                    do {try await Task.sleep(for:.seconds(3))} catch {return}
-                    if timed==token {cancel()}
-                }
         }
-        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResignKeyNotification)) {_ in cancel()}
-        .onReceive(NotificationCenter.default.publisher(for:NSApplication.willResignActiveNotification)) {_ in cancel()}
-        .onReceive(NotificationCenter.default.publisher(for:NSMenu.didBeginTrackingNotification)) {_ in cancel()}
-        .onDisappear {cancel()}
+        .confirmationDialog("Replace unsaved changes in slot "+m.slotName+"?",isPresented:$confirming,titleVisibility:.visible) {
+            Button("Replace",role:.destructive){loadCopy()}
+            Button("Cancel",role:.cancel){}
+        } message:{Text("Undo restores the previous tuning.")}
+        .padding(20).frame(width:600).foregroundStyle(p.ink).background(p.panel)
+        .buttonStyle(StudioKey(p:p,small:true)).tint(p.accent).preferredColorScheme(p.dark ? .dark:.light)
+    }
+}
+
+/// This view has no model binding. Selecting a second measurement cannot replace
+/// a preset, change the audition or opt a source into a consensus fit.
+struct StudioMeasurements:View {
+    let entry:HeadphoneEntry
+    let p:StudioPalette
+    @LibraryState private var selection=""
+    @LibraryState private var cursor=Double(CalibrationGrid.hz.firstIndex(where:{$0 >= 1000}) ?? 0)
+    @Environment(\.dismiss) private var dismiss
+
+    private let sources:[SourceCurve]
+    private let traces:[[Double]]
+
+    init(entry:HeadphoneEntry,p:StudioPalette) {
+        self.entry=entry
+        self.p=p
+        sources=Self.sources(for:entry)
+        traces=sources.map(\.aligned)
     }
 
-    private struct HoldStyle:ButtonStyle {
-        let p:StudioPalette
-        let active:Bool
-        let press:(Bool)->Void
-        func makeBody(configuration:Configuration)->some View {
-            StudioKey(p:p,active:active,small:true).makeBody(configuration:configuration)
-                .onChange(of:configuration.isPressed) { _,down in press(down)}
-        }
+    static func sources(for entry:HeadphoneEntry)->[SourceCurve] {
+        guard entry.studioCanFit else {return []}
+        let sources=SourceCurve.load(entry.id).filter{$0.entry.brand==entry.brand}
+        // Loading a damaged primary can still return peers. Never label one as primary.
+        return sources.first?.id==entry.id ? sources:[]
+    }
+
+    var body:some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Text("Measurements").font(.headline)
+                StudioSectionHelp(title:"Measurements",text:"Each trace is aligned to its own 300–1,000 Hz mean. Source smoothing and channel information are unknown. Comparing sources leaves the preset and Auto Flat unchanged.",p:p)
+                Spacer()
+                Button("Done"){dismiss()}.keyboardShortcut(.cancelAction)
+            }
+            Text(entry.model).font(.headline).lineLimit(2).help(entry.model)
+            if let primary=sources.first {
+                let peers=sources.dropFirst()
+                let peerIndex=peers.firstIndex(where:{$0.id==selection}) ?? peers.indices.first
+                let peer=peerIndex.map{sources[$0]}
+                if let peer {
+                    Picker("Compare with",selection:Binding(get:{peer.id},set:{selection=$0})) {
+                        ForEach(peers){source in
+                            Text(source.entry.source+" · "+source.entry.fixture).tag(source.id)
+                        }
+                    }.pickerStyle(.menu)
+                }
+                let hz=CalibrationGrid.hz
+                let index=Int(cursor)
+                let first=traces[0]
+                let second=peerIndex.map{traces[$0]}
+                plot(hz,first,second,index).frame(height:190)
+                HStack {
+                    Text(studioText("%.1f Hz",hz[index])).monospacedDigit().frame(width:96,alignment:.leading)
+                    // Snap to real samples without painting a tick for each measurement.
+                    Slider(value:Binding(get:{cursor},set:{cursor=$0.rounded()}),in:0...Double(hz.count-1))
+                        .tint(p.accent)
+                        .accessibilityLabel("Measurement frequency")
+                        .accessibilityValue(studioText("%.1f Hz",hz[index]))
+                }
+                row(primary,first[index],false)
+                if let peer,let second {
+                    row(peer,second[index],true)
+                    Text((primary.exclusion(peer) ?? "Separate sources")+" · Preview only").foregroundStyle(p.soft)
+                }
+                Text(studioText("%.0f–%.2f Hz · Relative dB",hz[0],hz[hz.count-1])).foregroundStyle(p.soft)
+            } else {
+                Text("Measurement unavailable").foregroundStyle(p.soft)
+            }
+            Text("AutoEq · Jaakko Pasanen and contributors").font(.caption).foregroundStyle(p.soft)
+        }.padding(18).frame(width:460).foregroundStyle(p.ink).background(p.panel)
+            .buttonStyle(StudioKey(p:p,small:true))
+    }
+
+    private func row(_ source:SourceCurve,_ value:Double,_ dashed:Bool)->some View {
+        HStack {
+            VStack(alignment:.leading) {
+                Text((dashed ? "Dashed · ":"Solid · ")+source.entry.source).bold()
+                    .foregroundStyle(dashed ? p.signal:p.accent)
+                Text(source.info.rig+" · "+source.info.family).foregroundStyle(p.soft).font(.caption)
+            }
+            Spacer()
+            Text(studioText("%+.2f dB",value)).monospacedDigit()
+        }.accessibilityElement(children:.combine)
+    }
+
+    private func plot(_ hz:[Double],_ first:[Double],_ second:[Double]?,_ index:Int)->some View {
+        let values=first+(second ?? [])
+        let axis=DBAxis(low:values.min() ?? 0,high:values.max() ?? 0)
+        return Canvas {ctx,size in
+            let box=CGRect(x:34,y:12,width:size.width-56,height:size.height-36)
+            func x(_ f:Double)->Double {box.minX+box.width*log10(f/20)/3}
+            func y(_ db:Double)->Double {box.minY+box.height*axis.position(db)}
+            func rule(_ a:CGPoint,_ b:CGPoint,_ color:Color) {
+                var path=Path()
+                path.move(to:a)
+                path.addLine(to:b)
+                ctx.stroke(path,with:.color(color),lineWidth:1)
+            }
+            func label(_ text:String,_ x:Double,_ y:Double) {
+                ctx.draw(Text(text).font(.system(size:10,design:.monospaced)).foregroundColor(p.soft),at:CGPoint(x:x,y:y))
+            }
+            for tick in axis.ticks {
+                let db=tick*axis.step
+                let height=y(Double(db))
+                rule(.init(x:box.minX,y:height),.init(x:box.maxX,y:height),db==0 ? p.soft:p.grid)
+                label(String(db),16,height)
+            }
+            for f in [20,50,100,200,500,1000,2000,5000,10000,20000] {
+                let position=x(Double(f))
+                rule(.init(x:position,y:box.minY),.init(x:position,y:box.maxY),p.grid)
+                label(f<1000 ? String(f):String(f/1000)+"k",position,box.maxY+12)
+            }
+            let cursor=x(hz[index])
+            rule(.init(x:cursor,y:box.minY),.init(x:cursor,y:box.maxY),p.soft)
+            func trace(_ levels:[Double],_ dashed:Bool) {
+                var path=Path()
+                for i in levels.indices {
+                    let point=CGPoint(x:x(hz[i]),y:y(levels[i]))
+                    if i==0 {path.move(to:point)} else {path.addLine(to:point)}
+                }
+                ctx.stroke(path,with:.color(dashed ? p.signal:p.accent),style:StrokeStyle(lineWidth:2,dash:dashed ? [5,3]:[]))
+            }
+            trace(first,false)
+            if let second {trace(second,true)}
+        }.background(p.plot,in:RoundedRectangle(cornerRadius:8)).accessibilityHidden(true)
     }
 }

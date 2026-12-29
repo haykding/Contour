@@ -1,27 +1,27 @@
 import AppKit
 import SwiftUI
 
-/// Crop Classic's logarithmic plot and FFT at 20 Hz without changing the
+/// Crop the shared logarithmic plot and FFT at 20 Hz without changing the
 /// frequency mapping or requesting a second spectrum tap.
 private struct ToneScale {
     let rect: CGRect
     let top: Double
-    let classic: PlotScale
+    let mapping: PlotScale
     let offset: Double
 
-    init(_ size: CGSize, _ rate: Double) {
+    init(_ size: CGSize, _ rate: Double, zoom:Int=9) {
         top = min(20000, floor(rate * 0.499))
         rect = CGRect(x: 52, y: 19, width: max(1, size.width - 87), height: max(1, size.height - 56))
         offset = rect.width * log(2) / log(top / 20)
-        classic = PlotScale(size: .init(width: rect.width + offset + 76, height: rect.height + 48),
-                            axis: DBAxis(zoom: 9), top: top)
+        mapping = PlotScale(size: .init(width: rect.width + offset + 76, height: rect.height + 48),
+                            axis: DBAxis(zoom: zoom), top: top)
     }
     func x(_ hz: Double) -> Double { rect.minX + rect.width * log(hz / 20) / log(top / 20) }
     func frequency(_ x: Double) -> Double {
-        classic.frequency(x - rect.minX + classic.rect.minX + offset)
+        mapping.frequency(x - rect.minX + mapping.rect.minX + offset)
     }
-    func y(_ db: Double) -> Double { rect.minY + rect.height * classic.axis.position(db) }
-    func gain(_ distance: Double) -> Double { distance * 18 / rect.height }
+    func y(_ db: Double) -> Double { rect.minY + rect.height * mapping.axis.position(db) }
+    func gain(_ distance: Double) -> Double { distance * (mapping.axis.upper-mapping.axis.lower) / rect.height }
 }
 
 struct StudioGraph: View {
@@ -89,6 +89,7 @@ final class StudioGraphSurface: HoverSurface {
     private var filters: [Filter] = []
     private var curve: NSBezierPath?
     private var curveSize = CGSize.zero
+    private var showPrediction=false
     private var rate = 48000.0
     private static let editName = "Adjust tone response"
 
@@ -101,7 +102,7 @@ final class StudioGraphSurface: HoverSurface {
         guard let m = model else { return false }
         return !m.listening && m.soloID == nil && m.audition == nil && !m.profile.toneSettings.bypass
     }
-    private var geometry: ToneScale { ToneScale(bounds.size, rate) }
+    private var geometry: ToneScale { ToneScale(bounds.size, rate,zoom:showPrediction ? 24:9) }
     private var ownsEdit: Bool {
         guard let m = model, let drag else { return false }
         return m.transaction?.name == Self.editName && drag.owner == m.key(m.usingB) &&
@@ -109,6 +110,8 @@ final class StudioGraphSurface: HoverSurface {
     }
 
     func configure(_ m: Model, _ p: StudioPalette, increasedContrast: Bool) {
+        let show=m.personalPrediction && !m.prediction.isEmpty
+        if show != showPrediction {curve=nil;showPrediction=show}
         if model !== m || revision != m.plotRevision || rate != m.rate {
             revision = m.plotRevision
             rate = m.rate
@@ -143,7 +146,7 @@ final class StudioGraphSurface: HoverSurface {
         guard let band = model?.toneBand(index) else { return nil }
         let g = geometry
         let hz = min(g.top, band.hz)
-        return CGPoint(x: g.x(hz), y: g.y(min(9, max(-9, level(hz)))))
+        return CGPoint(x: g.x(hz), y: g.y(min(g.mapping.axis.upper,max(g.mapping.axis.lower,level(hz)))))
     }
     private func hit(_ location: CGPoint) -> Int? {
         var result: Int?
@@ -240,6 +243,13 @@ final class StudioGraphSurface: HoverSurface {
             let step = drag.modifiers.contains(.shift) ? 0.1 : 0.5
             let delta = (drag.scale.gain(dy) / step).rounded() * step
             band.gain = min(9, max(-9, band.gain + delta))
+            let dx = convert(event.locationInWindow, from: nil).x - drag.start.x
+            if !drag.modifiers.contains(.shift), drag.five || drag.index == 2,
+               abs(dx) >= 2, drag.scale.rect.width > 0 {
+                let hz = drag.band.hz * pow(drag.scale.top / 20, dx / drag.scale.rect.width)
+                band.hz = drag.five ? min(20000, max(20, (hz * 10).rounded() / 10))
+                                    : min(4000, max(200, hz.rounded()))
+            }
         }
         m.replaceTone(drag.index, band)
     }
@@ -283,13 +293,13 @@ final class StudioGraphSurface: HoverSurface {
 
     private static func db(_ value: Double) -> String {
         let decimals = abs(value * 10 - (value * 10).rounded()) > 0.0001 ? 2 : 1
-        return String(format: "%+.*f dB", decimals, value).replacingOccurrences(of: "-", with: "−")
+        return studioText("%+.*f dB", decimals, value).replacingOccurrences(of: "-", with: "−")
     }
     private static func frequency(_ value: Double) -> String {
         if value >= 1000 && value.truncatingRemainder(dividingBy: 100) == 0 {
-            return String(format: "%g kHz", value / 1000)
+            return studioText("%g kHz", value / 1000)
         }
-        return String(format: "%.5g Hz", value)
+        return studioText("%.5g Hz", value)
     }
     private func trace(_ g: ToneScale) -> NSBezierPath {
         if let curve, curveSize == bounds.size { return curve }
@@ -355,10 +365,10 @@ final class StudioGraphSurface: HoverSurface {
         }
         if g.top < 20000 {
             rule(r.maxX,r.minY,r.maxX,r.maxY,grid)
-            label(String(format:"%.1fk", g.top/1000), .init(x:r.maxX, y:r.maxY+20), soft)
+            label(studioText("%.1fk", g.top/1000), .init(x:r.maxX, y:r.maxY+20), soft)
         }
-        for j in g.classic.axis.ticks {
-            let db = j * g.classic.axis.step
+        for j in g.mapping.axis.ticks {
+            let db = j * g.mapping.axis.step
             let y = g.y(Double(db))
             rule(r.minX,y,r.maxX,y,db == 0 ? soft : grid, db == 0 ? 1.35 : 1)
             let s = db > 0 ? "+\(db)" : db < 0 ? "−\(-db)" : "0"
@@ -373,6 +383,21 @@ final class StudioGraphSurface: HoverSurface {
         let path = trace(g)
         NSGraphicsContext.saveGraphicsState()
         r.clip()
+        var outside=false
+        if showPrediction {
+            for ear in 0..<(m.splitOutput ? 2:1) {
+                let predicted=NSBezierPath()
+                for (i,pair) in m.prediction.enumerated() where m.samples.indices.contains(i) && m.measuredRange.contains(m.samples[i].0) {
+                    let point=CGPoint(x:g.x(m.samples[i].0),y:g.y(ear==0 ? pair.0:pair.1))
+                    if point.y<r.minY || point.y>r.maxY {outside=true}
+                    if predicted.isEmpty {predicted.move(to:point)} else {predicted.line(to:point)}
+                }
+                predicted.lineWidth=2
+                if ear==1 {predicted.setLineDash([4,3],count:2,phase:0)}
+                NSColor(p.measuredBlue).setStroke()
+                predicted.stroke()
+            }
+        }
         let fill = NSBezierPath()
         fill.append(path)
         fill.line(to: .init(x:r.maxX,y:r.midY))
@@ -388,8 +413,8 @@ final class StudioGraphSurface: HoverSurface {
         path.stroke()
         if inactive { rule(r.minX,r.midY,r.maxX,r.midY,ink,1.6) }
         NSGraphicsContext.restoreGraphicsState()
-        if path.bounds.minY < r.minY - 0.1 || path.bounds.maxY > r.maxY + 0.1 {
-            label("Outside ±9 dB", .init(x:r.midX, y:9), soft, size:11, weight:.medium)
+        if outside || path.bounds.minY < r.minY - 0.1 || path.bounds.maxY > r.maxY + 0.1 {
+            label(showPrediction ? "Outside ±24 dB":"Outside ±9 dB", .init(x:r.midX, y:9), soft, size:11, weight:.medium)
         }
         if !enabled {
             label(m.soloID != nil ? "Solo filter" : m.audition != nil ? "Audition" : "Tone bypassed",
@@ -422,7 +447,7 @@ final class StudioGraphSurface: HoverSurface {
                 ring.stroke()
                 if cursor == nil {
                     let value = ownsEdit && drag?.five == true && drag?.modifiers.contains(.option) == true
-                        ? String(format:"Q %.3g",band.q) : Self.db(band.gain)
+                        ? studioText("Q %.3g",band.q) : Self.db(band.gain)
                     let text = Self.frequency(band.hz) + "  ·  " + (muted ? "Muted" : value)
                     bubble(text, at:point, foreground:panel, background:ink, marker:marker)
                 }
